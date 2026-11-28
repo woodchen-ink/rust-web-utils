@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rust-web-utils-docs",
+  "compatibility_date": "2026-11-01",
+  // 纯静态站: Next.js export 产物由 Workers Static Assets 直接伺服, 无 Worker 脚本
+  "assets": {
+    "directory": "./out",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "rust-web-utils.czl.net", "custom_domain": true }]
+}

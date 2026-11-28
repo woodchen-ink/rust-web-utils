@@ -1,0 +1,37 @@
+---
+title: 时区工具 (timex)
+description: 业务时区显式初始化与自然日 / 周 / 月边界
+---
+
+容器默认时区为 UTC, 依赖 `Local::now()` 会导致线上线下结果不一致。程序入口显式初始化业务时区, 之后全项目只通过本模块取"现在"与边界。时区数据由 `chrono-tz` 编译进二进制, 镜像不需要装 tzdata。
+
+## 初始化
+
+```rust
+fn main() {
+    rust_web_utils::timex::must_init("Asia/Shanghai"); // 未知时区直接 panic, 不回退 UTC
+}
+```
+
+`init(name)` 返回 `Result`, 便于从启动配置读取后统一报错退出。未初始化就调用 `loc()` / `now()` 等会 panic, 强制暴露遗漏。
+
+## API
+
+| 函数 | 返回 | 说明 |
+|------|------|------|
+| `loc()` | `Tz` | 业务时区 |
+| `now()` | `DateTime<Tz>` | 业务时区当前时间 |
+| `in_loc(&t)` | `DateTime<Tz>` | 任意时区时间换算到业务时区 |
+| `start_of_day(&t)` | `DateTime<Tz>` | 所在自然日 00:00:00 |
+| `start_of_week(&t)` | `DateTime<Tz>` | 所在自然周周一 00:00:00 |
+| `start_of_month(&t)` | `DateTime<Tz>` | 所在自然月 1 号 00:00:00 |
+| `format_rfc3339(&t)` | `String` | 业务时区 RFC3339, 秒级, 零偏移写 `Z` |
+| `parse_rfc3339(s)` | `Result<DateTime<FixedOffset>>` | 必须带时区偏移, 允许小数秒; 裸时间字符串报错 |
+
+边界函数接受任意时区的 `DateTime`, 先换算到业务时区再取边界。夏令时重叠取较早时刻, 跳空向后顺延到首个存在的时刻。
+
+## 约定
+
+- 数据库时间字段用 `timestamptz`, 存 UTC; 只在接口出口换算业务时区
+- 接口入参用 `parse_rfc3339`, 出参用 `format_rfc3339`
+- 统计"今天 / 本周 / 本月"用边界函数生成区间, 转 UTC 后查库, 不在 SQL 里写时区换算

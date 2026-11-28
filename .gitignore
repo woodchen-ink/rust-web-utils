@@ -1,0 +1,12 @@
+/target
+*.log
+.env
+.env.*
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+docs/node_modules/
+CLAUDE.md
+.claude/

@@ -1,0 +1,50 @@
+---
+title: User-Agent 工具 (uautil)
+description: 机器人 / 浏览器识别、自定义特征与 tower 拦截中间件
+---
+
+## 识别
+
+```rust
+use rust_web_utils::uautil;
+
+uautil::is_bot(req.headers(), true);          // 放行搜索引擎爬虫
+uautil::is_bot_user_agent("curl/8.4", false); // true
+uautil::is_browser(req.headers());
+uautil::is_browser_user_agent("Mozilla/5.0 ... Chrome/130.0 Safari/537.36"); // true
+```
+
+规则为小写子串包含:
+
+- `is_bot`: 空 UA 视为机器人; `allow_legitimate = true` 时先匹配合法爬虫白名单 (Googlebot、Bingbot、Baiduspider、YandexBot、DuckDuckBot、Slurp、facebookexternalhit、Twitterbot、LinkedInBot、Slackbot、Discordbot、TelegramBot), 命中即放行
+- 机器人特征: 爬虫库 (`python-requests`、`curl`、`wget`、`okhttp`、`go-http-client` ...)、自动化 (`selenium`、`headless`、`phantomjs`)、扫描器 (`sqlmap`、`nmap`、`nikto` ...)、通用关键词 (`bot`、`crawler`、`spider`、`scraper`)
+- `is_browser`: 空 UA 不是; 命中机器人特征不是 (合法爬虫也不算浏览器); 其余含 `mozilla/`、`chrome/`、`safari/`、`firefox/`、`edg/`、`opr/` 等即是
+
+前台页面传 `allow_legitimate = true` 放行 SEO 爬虫; 后台与内部接口传 `false`。
+
+## 中间件 (tower feature)
+
+```rust
+use rust_web_utils::uautil::{BlockBotLayer, BrowserOnlyLayer};
+
+let api = Router::new()
+    .route("/orders", get(list_orders))
+    .layer(BlockBotLayer::new(false).message("Bot access denied"));
+
+let page_api = Router::new()
+    .route("/feed", get(feed))
+    .layer(BrowserOnlyLayer::new());
+```
+
+命中时返回 `403` 纯文本 (`text/plain; charset=utf-8` + `nosniff`), 默认文案 `Bot access denied` / `Browser access only`。中间件统一挂在项目 `middleware` 模块, 不在各 handler 内零散调用。
+
+## 自定义特征
+
+```rust
+let remover = uautil::add_custom_bot_pattern("BadScraper");
+uautil::add_legitimate_bot("PartnerBot");
+uautil::add_custom_browser_pattern("CZLDesktop/");
+remover.remove(); // 需要时移除
+```
+
+特征列表是进程级全局状态, 由 `RwLock` 保护; 添加、移除与检测可并发。添加时统一转小写, 句柄丢弃不会移除特征。查看当前列表: `bot_patterns()` / `legitimate_patterns()` / `browser_patterns()`。

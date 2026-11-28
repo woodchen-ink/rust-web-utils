@@ -1,0 +1,83 @@
+---
+title: 快速开始
+description: rust-web-utils - CZL Rust Web 服务公共工具库, 与 go-web-utils 语义对齐
+---
+
+rust-web-utils 是 CZL Rust 后端 (Axum + Tower) 的公共工具库, 对应 Go 版 [go-web-utils](https://go-web-utils.czl.net)。两者对外行为一致: 同一产品无论后端用 Go 还是 Rust, 前端与其它端拿到的响应结构、Cookie、缓存头、IP 判定都相同。
+
+## 安装
+
+以 git tag 引用, 与 Go module 按 tag 取版本的方式相同:
+
+```toml
+[dependencies]
+rust-web-utils = { git = "https://github.com/woodchen-ink/rust-web-utils", tag = "v0.1.0", features = ["axum", "tower"] }
+```
+
+升级时改 `tag` 后执行 `cargo update -p rust-web-utils`; `Cargo.lock` 记录具体 commit, 构建可复现。
+
+## Feature
+
+默认开启全部七个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
+
+```toml
+rust-web-utils = { git = "...", tag = "v0.1.0", default-features = false, features = ["iputil", "resputil", "axum"] }
+```
+
+| feature | 内容 | 额外依赖 |
+|---------|------|----------|
+| `iputil` | 客户端 IP、可信代理、IP / CIDR 判断 | 无 |
+| `uautil` | 机器人 / 浏览器识别、自定义特征 | 无 |
+| `resputil` | 统一 JSON 响应 | serde, serde_json |
+| `timex` | 业务时区与时间边界 | chrono, chrono-tz |
+| `cookieutil` | 认证 Cookie 与 CSRF | getrandom, base64, subtle, httpdate |
+| `cronutil` | 空轮退避、防重叠、去抖队列 | tokio |
+| `nextstatic` | Next.js 静态导出托管 | tokio, tower-http (fs) |
+| `tower` | uautil 的 `BlockBotLayer` / `BrowserOnlyLayer` | tower-layer |
+| `axum` | `resputil::Response` 实现 `IntoResponse`; iputil 读取 `ConnectInfo` | axum |
+
+所有模块都基于 [`http`](https://docs.rs/http) crate 的 `HeaderMap` / `Request` / `Response`, hyper、Axum、tower 生态都能直接用。最低 Rust 版本 1.88。
+
+## Axum 装配示例
+
+```rust
+use std::net::SocketAddr;
+use axum::{Router, routing::get};
+use rust_web_utils::{nextstatic::{Config, NextStatic}, resputil, timex, uautil::BlockBotLayer};
+
+#[tokio::main]
+async fn main() {
+    timex::must_init("Asia/Shanghai");
+
+    let api = Router::new()
+        .route("/health", get(|| async { resputil::ok(()) }))
+        .layer(BlockBotLayer::new(false));
+
+    let web = NextStatic::new(Config { trailing_slash: true, ..Config::new("./web/out") }).expect("load web/out");
+
+    let app = Router::new().nest("/api", api).fallback_service(web);
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await.unwrap();
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
+}
+```
+
+## 与 Go 版的差异
+
+语义对齐, 只在 Rust 惯用法与 Go 版已知缺陷处有区别:
+
+| 点 | Go 版 | Rust 版 |
+|----|-------|---------|
+| 函数命名 | `GetClientIP` / `IsBot` | `client_ip` / `is_bot` (Rust 不加 `get_` 前缀) |
+| `TrustedProxies.ClientIP` 返回值 | `string` | `IpAddr`, IPv4 映射地址 (`::ffff:a.b.c.d`) 规范化为 IPv4, 可直接作限流键 |
+| 可信头里的纯 IPv6 (如 `2001:db8::1:2`) | 按"去端口"截掉最后一组 | 先整体按 IP 解析, 失败才去端口 |
+| resputil 空数据 | 反射识别 nil slice 输出 `[]` | Rust 无 nil slice: 序列化为 `null` 的值归一为 `{}`, 列表用 `Vec` 自然输出 `[]` |
+| `AddCustomBotPattern` 返回值 | 移除函数 | `PatternRemover`, 调 `.remove()` 移除 |
+| cronutil `Debounced` 回调 | 同步函数 | async 函数, 运行在 Tokio 任务里; `close()` 为 async 并等待在途批次完成 |
+| cookieutil 下发 | 写 `http.ResponseWriter` | 追加 `Set-Cookie` 到 `HeaderMap`; 名称非法返回错误而不是静默丢弃 |
+| nextstatic 直接请求 `.html` | 原样作为文件伺服 | 走 HTML 通道 (SEO 注入 + no-store) |
+
+`syncsdk` (CZL Connect 数据同步客户端) 暂无 Rust 版。
+
+## 版本与发布
+
+语义化版本, tag 形如 `v0.1.0`; 变更记录见 GitHub Releases。

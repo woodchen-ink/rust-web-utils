@@ -1,0 +1,53 @@
+---
+title: Cookie 工具 (cookieutil)
+description: 安全默认值的认证 Cookie 与 CSRF double-submit 防护
+---
+
+## 认证 Cookie
+
+```rust
+use std::time::Duration;
+use http::HeaderMap;
+use rust_web_utils::cookieutil::{self, Options};
+
+let opts = Options {
+    secure: true, // 生产环境必须
+    max_age: Some(Duration::from_secs(7 * 86400)),
+    ..Default::default()
+};
+
+let mut headers = HeaderMap::new();
+cookieutil::set_auth(&mut headers, "session_id", &sid, &opts)?; // 强制 HttpOnly
+// Axum: (headers, resputil::ok(view)).into_response()
+
+cookieutil::clear(&mut headers, "session_id", &opts)?; // 退出登录; Domain / Path 须与下发时一致
+```
+
+`Options` 字段:
+
+| 字段 | 默认 | 说明 |
+|------|------|------|
+| `domain` | 空 (不写) | 前导点自动去掉 |
+| `path` | `/` | |
+| `secure` | `false` | 生产传 `true` |
+| `same_site` | `Lax` | `Strict` / `None` (`None` 需同时 `secure`) |
+| `max_age` | `None` | 按整秒截断; `None` 或不足 1 秒为会话 Cookie; 有值时同时写 `Expires` 与 `Max-Age` |
+
+`set_auth` 与 `clear` 一律带 `HttpOnly`, 调用方无法关闭。Cookie 名必须是合法 token, 否则返回 `Err`; 值按 Go `http.SetCookie` 的规则清洗 (丢弃非法字符, 含空格或逗号时加双引号)。
+
+## CSRF (double-submit)
+
+```rust
+// 登录成功后下发
+let token = cookieutil::new_csrf_token()?; // 32 字节加密随机, base64url
+cookieutil::set_csrf(&mut headers, &token, &opts)?; // 名为 csrf_token, 特意不设 HttpOnly
+
+// 写操作中间件里校验
+if !cookieutil::validate_csrf(req.headers()) {
+    return resputil::fail_status(403, 40300, "csrf token mismatch").into_response();
+}
+```
+
+前端读取 `csrf_token` Cookie, 写操作请求放进 `X-CSRF-Token` 头。`validate_csrf` 要求 Cookie 与请求头都存在、非空且恒定时间比较一致。自定义名称用 `validate_csrf_names(headers, cookie_name, header_name)`。
+
+读取请求 Cookie 值: `cookieutil::cookie_value(headers, name)`。

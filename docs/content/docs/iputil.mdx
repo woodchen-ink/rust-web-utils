@@ -1,0 +1,82 @@
+---
+title: IP 工具 (iputil)
+description: 客户端真实 IP 提取、可信代理校验、IP 格式与 CIDR 判断
+---
+
+## 两种取 IP 方式
+
+| 场景 | 用法 | 说明 |
+|------|------|------|
+| 日志、展示、地域识别 | `iputil::client_ip(headers, remote)` | 按厂商头优先级取值, 头值不校验, 可被伪造 |
+| 鉴权、限流、封禁 | `TrustedProxies::client_ip(headers, remote)` | 显式声明边缘覆盖的头, 直连来源不可信时忽略一切转发头 |
+
+`remote` 为直连地址。Axum 用 `into_make_service_with_connect_info::<SocketAddr>()` 启动后, 开启 `axum` feature 即可用 `*_from_request` 版本从请求扩展自动读取 (也识别 `SocketAddr` / `IpAddr` 扩展)。
+
+## client_ip
+
+```rust
+use rust_web_utils::iputil;
+
+async fn handler(req: axum::extract::Request) {
+    let ip = iputil::client_ip_from_request(&req); // String, 无法确定时为空串
+    tracing::info!(client_ip = %ip, "request");
+}
+```
+
+取值优先级:
+
+1. `CF-Connecting-IP` (Cloudflare)
+2. `EO-Client-IP` (腾讯云 EdgeOne)
+3. `Ali-CDN-Real-IP` (阿里云 CDN)
+4. `X-HW-Real-IP` (华为云 CDN)
+5. `Baidu-Real-IP` (百度云 CDN)
+6. `X-Qiniu-CDN-Real-IP` (七牛云 CDN)
+7. `Cdn-Real-Ip` (网宿 CDN)
+8. `Fastly-Client-IP` (Fastly)
+9. `CloudFront-Viewer-Address` (AWS CloudFront, 自动去端口, 支持不带方括号的 `IPv6:port`)
+10. `X-Azure-ClientIP` (Azure Front Door)
+11. `X-Real-IP`
+12. `X-Forwarded-For` 最左侧条目
+13. 直连地址
+
+空值与含非可见 ASCII 字符的头视为缺失, 继续取下一个。
+
+## TrustedProxies
+
+启动时构建一次, 放进应用状态共享:
+
+```rust
+use rust_web_utils::iputil::TrustedProxies;
+
+// 挂 Cloudflare: 声明 CF-Connecting-IP + Cloudflare 回源网段
+let tp = TrustedProxies::new("CF-Connecting-IP", ["173.245.48.0/20", "103.21.244.0/22", "2400:cb00::/32"])?;
+
+// 自建 nginx 明确 `proxy_set_header X-Real-IP $remote_addr;`
+let tp = TrustedProxies::new("X-Real-IP", ["10.0.0.0/8"])?;
+
+// 多级代理只追加 XFF: 自动走"从右往左取第一个不可信 IP"
+let tp = TrustedProxies::new("X-Forwarded-For", ["10.0.0.0/8", "172.16.0.0/12"])?;
+
+let ip: std::net::IpAddr = tp.client_ip(req.headers(), remote_ip);
+```
+
+判定规则:
+
+- 直连来源不在可信网段: 忽略所有转发头, 返回直连 IP
+- 可信头为 `X-Forwarded-For`: 合并全部 XFF 头, 从右往左跳过可信网段条目与非法条目, 返回第一个不可信 IP; 全部可信时返回最左侧合法 IP; 无合法条目时返回直连 IP
+- 其它可信头: 头值必须是合法 IP, 否则返回直连 IP; `CloudFront-Viewer-Address` 恒按 `IP:port` 先去端口, 其余头先整体解析再尝试去端口
+- 返回值已把 IPv4 映射地址规范化为 IPv4
+
+只信声明的那一个头。不提供"来源可信就信任所有厂商头"的模式: 服务挂在 EdgeOne 后时, 客户端伪造的 `CF-Connecting-IP` 会被原样透传。
+
+构造参数校验: 头名为空或非法、任一网段非法、没有任何网段时返回 `Err`, 不静默跳过。单个 IP 按 `/32`、`/128` 处理。
+
+## IP 判断
+
+| 函数 | 说明 |
+|------|------|
+| `is_valid_ip(s)` | 合法 IPv4 / IPv6 (不去空白) |
+| `is_private_ip(s)` | `10/8`、`172.16/12`、`192.168/16`、`127/8` (含映射形式); IPv6 一律 `false` |
+| `is_ipv4(s)` / `is_ipv6(s)` | 去空白后判断; IPv4 映射地址算 IPv4 |
+| `is_ip_in_cidrs(ip, &cidrs)` | 一次性判断, 每次解析网段; 非法网段跳过; 高频场景用 `TrustedProxies` |
+| `TrustedProxies::contains(s)` / `contains_ip(ip)` | 预编译网段匹配 |

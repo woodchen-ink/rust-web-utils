@@ -1,0 +1,77 @@
+---
+title: 定时任务工具 (cronutil)
+description: 空轮指数退避、单实例防重叠、去抖聚合队列
+---
+
+高频 tick 任务、批处理循环、批量写外部系统是单核 CPU 被打满的高发点, 本模块对应三条防护。
+
+## IdleBackoff: 空轮退避
+
+"每秒 tick → 扫描待办"型任务在待办清空后仍每 tick 全量扫描会空转。退避判断放在查库之前:
+
+```rust
+use std::time::Duration;
+use rust_web_utils::cronutil::{IdleBackoff, TickGuard};
+
+let backoff = IdleBackoff::new(Duration::from_secs(2), Duration::from_secs(60));
+let guard = TickGuard::new();
+
+let mut tick = tokio::time::interval(Duration::from_secs(1));
+loop {
+    tick.tick().await;
+    if !backoff.should_run() {
+        continue; // 退避窗口内, 不查库
+    }
+    guard.try_run_async(async {
+        let items = load_pending().await;
+        if items.is_empty() {
+            backoff.miss();
+            return;
+        }
+        backoff.hit();
+        process(items).await;
+    }).await;
+}
+```
+
+- `miss()`: 退避间隔首次为 `base`, 之后翻倍, 封顶 `max`
+- `hit()`: 清零, 恢复高频
+- `reset()`: 管理员手动触发时绕过退避窗口
+- `current()`: 当前退避间隔, 便于监控
+
+## TickGuard: 防重叠
+
+单轮耗时超过触发间隔时, 下一轮直接跳过, 不排队。`Clone` 共享同一把闸门。
+
+| 方法 | 说明 |
+|------|------|
+| `try_run(f)` | 同步执行, 被占用返回 `false`; `f` panic 时释放 |
+| `try_run_async(fut).await` | 异步执行, 被占用时不轮询 `fut`; future 取消或 panic 时释放 |
+| `try_acquire()` | 拿到 `TickPermit` 凭证, 丢弃即释放 |
+
+只防同进程内重叠; 多实例部署需要分布式锁 (如 Redis `SET NX PX` 或数据库 advisory lock)。
+
+## Debounced: 去抖聚合队列
+
+高频批量写外部系统 (搜索索引、webhook、统计) 时, 攒到阈值条数或时间窗口先到者才刷一次:
+
+```rust
+use rust_web_utils::cronutil::Debounced;
+
+let indexer = Debounced::new(200, Duration::from_secs(2), |batch: Vec<DocId>| async move {
+    if let Err(e) = search::bulk_index(&batch).await {
+        tracing::warn!(error = %e, count = batch.len(), "bulk index failed");
+    }
+});
+
+indexer.add([doc_id]);          // 同步非阻塞, 任意线程可调
+indexer.flush();                // 立即成批, 不等阈值
+indexer.close().await;          // 优雅退出: 刷完剩余并等待在途批次
+```
+
+- 回调串行执行, 批次间 FIFO; 回调内可安全调用 `add` / `flush` / `close` (失败回灌重试), 不会死锁
+- 回调 panic (含返回 future 之前的同步部分) 只丢弃该批, 后续批次继续
+- 回调内直接 `.await` `close()` 不会死锁; 把 `close()` 再 spawn 出去并等待会死锁
+- `Debounced::new` 必须在 Tokio 运行时内调用; 运行时外用 `with_handle(handle, ...)`
+- `close()` 之后的 `add` 入队即刷
+- 内存队列, 进程重启会丢数据; 需配定期全量 / 增量同步兜底
