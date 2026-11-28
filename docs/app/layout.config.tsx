@@ -16,6 +16,7 @@ export const baseOptions: BaseLayoutProps = {
   },
   links: [
     { text: 'GitHub', url: 'https://github.com/woodchen-ink/rust-web-utils', external: true },
+    { text: 'docs.rs', url: 'https://docs.rs/rust-web-utils', external: true },
     { text: 'Go 版', url: 'https://go-web-utils.czl.net', external: true },
   ],
 };

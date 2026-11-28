@@ -19,7 +19,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! rust-web-utils = { git = "https://github.com/woodchen-ink/rust-web-utils", tag = "v0.1.0", default-features = false, features = ["iputil", "resputil", "axum"] }
+//! rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
 //! ```
 //!
 //! 完整文档: <https://rust-web-utils.czl.net/docs>

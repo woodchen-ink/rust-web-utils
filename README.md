@@ -1,8 +1,12 @@
 # rust-web-utils
 
+[![crates.io](https://img.shields.io/crates/v/rust-web-utils.svg)](https://crates.io/crates/rust-web-utils)
+[![docs.rs](https://docs.rs/rust-web-utils/badge.svg)](https://docs.rs/rust-web-utils)
+[![CI](https://github.com/woodchen-ink/rust-web-utils/actions/workflows/ci.yml/badge.svg)](https://github.com/woodchen-ink/rust-web-utils/actions/workflows/ci.yml)
+
 CZL Rust Web 服务公共工具库, 与 Go 版 [go-web-utils](https://github.com/woodchen-ink/go-web-utils) 语义对齐: 同一产品无论后端用 Go 还是 Rust, 前端拿到的响应结构、Cookie、缓存头、IP 判定都一致。
 
-完整文档: https://rust-web-utils.czl.net
+完整文档: https://rust-web-utils.czl.net · API 文档: https://docs.rs/rust-web-utils
 
 ## 模块
 
@@ -22,13 +26,13 @@ CZL Rust Web 服务公共工具库, 与 Go 版 [go-web-utils](https://github.com
 
 ```toml
 [dependencies]
-rust-web-utils = { git = "https://github.com/woodchen-ink/rust-web-utils", tag = "v0.1.0", features = ["axum", "tower"] }
+rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
 ```
 
 只用部分模块:
 
 ```toml
-rust-web-utils = { git = "https://github.com/woodchen-ink/rust-web-utils", tag = "v0.1.0", default-features = false, features = ["iputil", "resputil", "axum"] }
+rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
 ```
 
 最低 Rust 版本 1.88。

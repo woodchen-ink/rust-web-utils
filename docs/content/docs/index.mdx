@@ -7,21 +7,21 @@ rust-web-utils 是 CZL Rust 后端 (Axum + Tower) 的公共工具库, 对应 Go 
 
 ## 安装
 
-以 git tag 引用, 与 Go module 按 tag 取版本的方式相同:
+已发布到 [crates.io](https://crates.io/crates/rust-web-utils), API 文档见 [docs.rs](https://docs.rs/rust-web-utils):
 
 ```toml
 [dependencies]
-rust-web-utils = { git = "https://github.com/woodchen-ink/rust-web-utils", tag = "v0.1.0", features = ["axum", "tower"] }
+rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
 ```
 
-升级时改 `tag` 后执行 `cargo update -p rust-web-utils`; `Cargo.lock` 记录具体 commit, 构建可复现。
+或 `cargo add rust-web-utils -F axum,tower`。需要锁定到未发版的提交时可改用 git 依赖: `{ git = "https://github.com/woodchen-ink/rust-web-utils", tag = "vX.Y.Z" }`。
 
 ## Feature
 
 默认开启全部七个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
 
 ```toml
-rust-web-utils = { git = "...", tag = "v0.1.0", default-features = false, features = ["iputil", "resputil", "axum"] }
+rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
 ```
 
 | feature | 内容 | 额外依赖 |
@@ -80,4 +80,4 @@ async fn main() {
 
 ## 版本与发布
 
-语义化版本, tag 形如 `v0.1.0`; 变更记录见 GitHub Releases。
+语义化版本, crates.io 版本与 git tag `vX.Y.Z` 一一对应; 变更记录见 [GitHub Releases](https://github.com/woodchen-ink/rust-web-utils/releases)。

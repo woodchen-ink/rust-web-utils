@@ -12,7 +12,7 @@ const modules = [
 ];
 
 const install = `[dependencies]
-rust-web-utils = { git = "https://github.com/woodchen-ink/rust-web-utils", tag = "v0.1.0", features = ["axum", "tower"] }`;
+rust-web-utils = { version = "0.1", features = ["axum", "tower"] }`;
 
 export default function HomePage() {
   return (
