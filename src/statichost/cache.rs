@@ -8,8 +8,6 @@ use std::sync::{PoisonError, RwLock};
 
 use bytes::Bytes;
 
-use super::Error;
-
 /// HTML 内存缓存的默认总量上限
 const DEFAULT_HTML_CACHE_MAX_BYTES: i64 = 64 << 20;
 
@@ -30,11 +28,11 @@ struct HtmlCache {
 
 impl Snapshot {
     /// 遍历导出目录建立文件索引; 指向普通文件的符号链接收录, 符号链接目录不展开
-    pub(super) fn build(root: &Path, html_max: i64) -> Result<Self, Error> {
+    pub(super) fn build(root: &Path, html_max: i64) -> io::Result<Self> {
         // 遍历不跟随符号链接, Root 本身是链接时先解析
-        let resolved = fs::canonicalize(root).map_err(|e| Error::Index(root.to_path_buf(), e))?;
+        let resolved = fs::canonicalize(root)?;
         let mut files = HashSet::new();
-        walk(&resolved, "", &mut files).map_err(|e| Error::Index(root.to_path_buf(), e))?;
+        walk(&resolved, "", &mut files)?;
         let html_max = if html_max == 0 {
             DEFAULT_HTML_CACHE_MAX_BYTES
         } else {

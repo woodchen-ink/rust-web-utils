@@ -9,6 +9,7 @@ const modules = [
   { name: 'cookieutil', desc: '安全默认值的认证 Cookie 与 CSRF double-submit' },
   { name: 'cronutil', desc: '空轮退避、防重叠、去抖聚合队列' },
   { name: 'nextstatic', desc: 'Next.js 15/16 静态导出托管, RSC 头与动态路由回退' },
+  { name: 'rrstatic', desc: 'React Router 预渲染产物托管, .data 头与兜底壳防软 404' },
 ];
 
 const install = `[dependencies]

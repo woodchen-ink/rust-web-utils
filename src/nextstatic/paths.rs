@@ -1,7 +1,7 @@
-//! 路径规范化、RSC 判定与响应头分类; 纯函数, 不碰磁盘
+//! RSC 判定、动态路由回退路径与响应头分类; 纯函数, 不碰磁盘
 
 use http::HeaderMap;
-use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue, VARY};
+use http::header::{CACHE_CONTROL, CONTENT_TYPE, VARY};
 
 /// RSC payload 响应必须携带的 Vary 头, 防止 CDN 把 HTML 与 RSC 缓存串台
 pub const RSC_VARY: &str = "RSC, Next-Router-State-Tree, Next-Router-Prefetch";
@@ -9,53 +9,14 @@ pub const RSC_VARY: &str = "RSC, Next-Router-State-Tree, Next-Router-Prefetch";
 /// RSC payload 的短缓存; 文件名不带 hash, 发版后最多 max-age + stale-while-revalidate 内可能拿到旧 payload
 pub const RSC_CACHE_CONTROL: &str = "public, max-age=60, stale-while-revalidate=300";
 
-/// HTML 的硬化禁缓存头; 普通 no-cache 会被部分 CDN (如 Cloudflare 默认规则) 忽略
-pub const HTML_NO_STORE: &str = "no-store, no-cache, must-revalidate, max-age=0";
-
-/// 与 Go `path.Clean` 一致地规范化以 `/` 开头的路径: 合并重复斜杠, 消除 `.` 与 `..`
-/// (不越过根), 去掉末尾斜杠; 结果至少为 `/`
-pub(crate) fn clean(p: &str) -> String {
-    let mut segs: Vec<&str> = Vec::new();
-    for seg in p.split('/') {
-        match seg {
-            "" | "." => {}
-            ".." => {
-                segs.pop();
-            }
-            s => segs.push(s),
-        }
-    }
-    let mut out = String::with_capacity(p.len() + 1);
-    for s in &segs {
-        out.push('/');
-        out.push_str(s);
-    }
-    if out.is_empty() {
-        out.push('/');
-    }
-    out
-}
-
-/// 最后一级路径段的扩展名 (含点), 无扩展名时为空串; 同 Go `path.Ext`
-pub(crate) fn ext(p: &str) -> &str {
-    let base = &p[p.rfind('/').map_or(0, |i| i + 1)..];
-    base.rfind('.').map_or("", |i| &base[i..])
-}
+pub use crate::statichost::HTML_NO_STORE;
+use crate::statichost::{join, set, set_common_headers};
 
 /// 同 Go `path.Dir` (输入为以 `/` 开头的规范路径)
 pub(crate) fn dir(p: &str) -> &str {
     match p.rfind('/') {
         Some(0) | None => "/",
         Some(i) => &p[..i],
-    }
-}
-
-/// `dir` 下的 `name`; `dir` 为 `/` 时不重复斜杠
-pub(crate) fn join(dir: &str, name: &str) -> String {
-    if dir == "/" {
-        format!("/{name}")
-    } else {
-        format!("{dir}/{name}")
     }
 }
 
@@ -71,10 +32,6 @@ pub fn is_rsc_payload(p: &str) -> bool {
     base == "index.txt" || base.starts_with("__next.") || base.ends_with("__page__.txt")
 }
 
-fn set(headers: &mut HeaderMap, name: http::HeaderName, value: &'static str) {
-    headers.insert(name, HeaderValue::from_static(value));
-}
-
 /// 按响应路径分类设置 `Content-Type`、`Vary` 与缓存头 (覆盖已有值)。
 /// 分类: RSC `.txt` / `sw.js` / manifest / robots + sitemap / `/_next/static` / 普通 `.txt` /
 /// 图片字体; 其余保持文件服务按扩展名推断的类型
@@ -85,30 +42,8 @@ pub fn set_headers(headers: &mut HeaderMap, url_path: &str) {
         set(headers, VARY, RSC_VARY);
         // 短缓存: <Link> 预取很密, 避免每次都回源做条件请求; 不用 immutable
         set(headers, CACHE_CONTROL, RSC_CACHE_CONTROL);
-    } else if lower == "/sw.js" {
-        // Service Worker 必须实时更新, 且作用域头允许挂根
-        set(headers, CONTENT_TYPE, "application/javascript; charset=utf-8");
-        set(headers, CACHE_CONTROL, "no-cache");
-        headers.insert("service-worker-allowed", HeaderValue::from_static("/"));
-    } else if lower == "/manifest.json" || lower.ends_with(".webmanifest") {
-        set(headers, CONTENT_TYPE, "application/manifest+json; charset=utf-8");
-        set(headers, CACHE_CONTROL, "public, max-age=300");
-    } else if lower == "/robots.txt" || lower == "/sitemap.xml" {
-        set(headers, CACHE_CONTROL, "public, max-age=3600");
-        if lower.ends_with(".txt") {
-            set(headers, CONTENT_TYPE, "text/plain; charset=utf-8");
-        }
-    } else if lower.starts_with("/_next/static/") {
-        set(headers, CACHE_CONTROL, "public, max-age=31536000, immutable");
-    } else if lower.ends_with(".txt") {
-        set(headers, CONTENT_TYPE, "text/plain; charset=utf-8");
-    } else if [
-        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf",
-    ]
-    .iter()
-    .any(|s| lower.ends_with(s))
-    {
-        set(headers, CACHE_CONTROL, "public, max-age=86400");
+    } else {
+        set_common_headers(headers, &lower, "/_next/static/");
     }
 }
 
@@ -167,31 +102,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clean_paths() {
-        for (input, want) in [
-            ("/", "/"),
-            ("//", "/"),
-            ("/a/b/", "/a/b"),
-            ("/a//b/./c", "/a/b/c"),
-            ("/../../etc/passwd", "/etc/passwd"),
-            ("/a/../../b", "/b"),
-            ("/a/..", "/"),
-            ("//evil.com", "/evil.com"),
-        ] {
-            assert_eq!(clean(input), want, "{input}");
-        }
-    }
-
-    #[test]
-    fn ext_and_dir() {
-        assert_eq!(ext("/a/b.js"), ".js");
-        assert_eq!(ext("/v1.2/foo"), "");
-        assert_eq!(ext("/foo."), ".");
-        assert_eq!(ext("/"), "");
+    fn dir_of() {
         assert_eq!(dir("/a/b"), "/a");
         assert_eq!(dir("/a"), "/");
-        assert_eq!(join("/", "x"), "/x");
-        assert_eq!(join("/a", "x"), "/a/x");
     }
 
     #[test]

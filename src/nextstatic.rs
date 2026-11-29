@@ -48,36 +48,24 @@
 //!
 //! 完整文档: <https://rust-web-utils.czl.net/docs/nextstatic>
 
-mod cache;
 mod paths;
 
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use http::header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, LOCATION, X_CONTENT_TYPE_OPTIONS};
 use http::request::Parts;
-use http::{Method, Request, Response, StatusCode};
-use http_body_util::combinators::UnsyncBoxBody;
-use http_body_util::{BodyExt, Empty, Full};
-use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
-use tower_http::services::ServeFile;
+use http::{Request, Response, StatusCode};
 use tower_service::Service;
 
-use cache::Snapshot;
+use crate::statichost::{self, Precheck, Store, full_body, text};
+pub use crate::statichost::{Body, SeoInject};
 pub use paths::{HTML_NO_STORE, RSC_CACHE_CONTROL, RSC_VARY, is_rsc_payload, set_headers};
-
-/// 响应体类型; Axum 的 `fallback_service` 可直接使用
-pub type Body = UnsyncBoxBody<Bytes, io::Error>;
-
-/// SEO 注入钩子: 入参为请求头部与 HTML 原文 (所有请求共享的缓存, `Bytes` 不可原地修改),
-/// 返回写出的 HTML。注入内容必须由调用方完成 HTML 转义
-pub type SeoInject = Arc<dyn Fn(&Parts, Bytes) -> Bytes + Send + Sync>;
 
 /// 自定义 404 处理器; 设置后未命中请求 (资源与页面) 全部交给它
 pub type NotFoundHandler = Arc<dyn Fn(&Parts) -> Response<Bytes> + Send + Sync>;
@@ -145,8 +133,7 @@ impl std::fmt::Debug for Config {
 struct Inner {
     cfg: Config,
     api_prefixes: Vec<String>,
-    /// 导出目录快照; disable_cache 时恒为 None
-    snap: RwLock<Option<Arc<Snapshot>>>,
+    store: Store,
 }
 
 /// Next.js 静态导出托管服务; `Clone` 共享同一份索引与缓存。
@@ -164,38 +151,7 @@ impl std::fmt::Debug for NextStatic {
     }
 }
 
-/// 拼 `Location` 时需要转义的字符 (非 ASCII 一律转义)
-const PATH_ESCAPE: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'#')
-    .add(b'%')
-    .add(b'<')
-    .add(b'>')
-    .add(b'?')
-    .add(b'`')
-    .add(b'{')
-    .add(b'}');
-
 const ROOT_INDEX: &str = "/index.html";
-
-fn full_body(b: impl Into<Bytes>) -> Body {
-    Full::new(b.into()).map_err(|never| match never {}).boxed_unsync()
-}
-
-fn empty_body() -> Body {
-    Empty::new().map_err(|never| match never {}).boxed_unsync()
-}
-
-/// 与 Go `http.Error` 一致的纯文本响应
-fn text(status: StatusCode, msg: &str) -> Response<Body> {
-    let mut resp = Response::new(full_body(format!("{msg}\n")));
-    *resp.status_mut() = status;
-    let h = resp.headers_mut();
-    h.insert(CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
-    h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    resp
-}
 
 impl NextStatic {
     /// 创建托管服务; Root 不存在或不是目录时返回错误
@@ -204,12 +160,13 @@ impl NextStatic {
         if !meta.is_dir() {
             return Err(Error::NotDir(cfg.root.clone()));
         }
-        let api_prefixes = cfg.api_prefixes.clone().unwrap_or_else(|| vec!["/api/".to_owned()]);
+        let api_prefixes = statichost::api_prefixes(cfg.api_prefixes.as_ref());
+        let store = Store::new(cfg.root.clone(), cfg.disable_cache, cfg.html_cache_max_bytes);
         let this = Self {
             inner: Arc::new(Inner {
                 cfg,
                 api_prefixes,
-                snap: RwLock::new(None),
+                store,
             }),
         };
         this.reload()?;
@@ -220,55 +177,14 @@ impl NextStatic {
     /// 同步遍历磁盘, 在异步上下文里调用时放进 `spawn_blocking`; 可与请求处理并发, 失败时保留旧快照。
     /// `disable_cache` 模式下是空操作
     pub fn reload(&self) -> Result<(), Error> {
-        let cfg = &self.inner.cfg;
-        if cfg.disable_cache {
-            return Ok(());
-        }
-        let snap = Snapshot::build(&cfg.root, cfg.html_cache_max_bytes)?;
-        *self.inner.snap.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(snap));
-        Ok(())
-    }
-
-    fn snapshot(&self) -> Option<Arc<Snapshot>> {
-        self.inner.snap.read().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    /// 把相对导出根的斜杠路径换成磁盘路径; 任一段不是普通文件名 (Windows 盘符 `C:`、
-    /// UNC 前缀等会让 `join` 替换掉根目录) 时返回 `None`, 防止逃出导出目录
-    fn full_path(&self, fs_path: &str) -> Option<PathBuf> {
-        let mut full = self.inner.cfg.root.clone();
-        for seg in fs_path.split('/').filter(|s| !s.is_empty()) {
-            let mut comps = Path::new(seg).components();
-            match (comps.next(), comps.next()) {
-                (Some(Component::Normal(_)), None) => full.push(seg),
-                _ => return None,
-            }
-        }
-        Some(full)
+        self.inner
+            .store
+            .reload()
+            .map_err(|e| Error::Index(self.inner.cfg.root.clone(), e))
     }
 
     async fn exists(&self, fs_path: &str) -> bool {
-        match self.snapshot() {
-            Some(s) => s.contains(fs_path),
-            None => match self.full_path(fs_path) {
-                Some(full) => tokio::fs::metadata(full).await.is_ok_and(|m| m.is_file()),
-                None => false,
-            },
-        }
-    }
-
-    async fn read_html(&self, fs_path: &str) -> io::Result<Bytes> {
-        let full = self
-            .full_path(fs_path)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "path outside export root"))?;
-        let Some(snap) = self.snapshot() else {
-            return tokio::fs::read(&full).await.map(Bytes::from);
-        };
-        if let Some(body) = snap.cached_html(fs_path) {
-            return Ok(body);
-        }
-        let body = Bytes::from(tokio::fs::read(&full).await?);
-        Ok(snap.store_html(fs_path, body))
+        self.inner.store.exists(fs_path).await
     }
 
     /// 处理一个请求。解析顺序: API 前缀 JSON 404 → 直接静态文件 → RSC 点号路径还原 →
@@ -277,52 +193,24 @@ impl NextStatic {
     pub async fn handle<B>(&self, req: Request<B>) -> Response<Body> {
         let (parts, body) = req.into_parts();
         drop(body); // 静态托管不读请求体; 立即释放, 返回的 future 不受请求体类型影响
-
-        if parts.method != Method::GET && parts.method != Method::HEAD {
-            let mut resp = text(StatusCode::METHOD_NOT_ALLOWED, "method not allowed");
-            resp.headers_mut().insert(ALLOW, HeaderValue::from_static("GET, HEAD"));
-            return resp;
-        }
-
-        let Ok(decoded) = percent_decode_str(parts.uri.path()).decode_utf8() else {
-            return text(StatusCode::BAD_REQUEST, "invalid path");
+        let (p, trailing_slash) = match statichost::precheck(&parts, &self.inner.api_prefixes) {
+            Precheck::Path { path, trailing_slash } => (path, trailing_slash),
+            Precheck::Respond(resp) => return resp,
         };
-        // clean 已消除 ".." 穿越; 额外拒绝反斜杠与 NUL, 防 Windows 上把 "\" 当分隔符逃逸
-        let p = paths::clean(&format!("/{decoded}"));
-        if p.contains(['\\', '\0']) {
-            return text(StatusCode::BAD_REQUEST, "invalid path");
-        }
-
-        if self
-            .inner
-            .api_prefixes
-            .iter()
-            .any(|pre| !pre.is_empty() && p.starts_with(pre.as_str()))
-        {
-            let mut resp = Response::new(full_body(Bytes::from_static(
-                br#"{"code":404,"data":{},"msg":"not found"}"#,
-            )));
-            *resp.status_mut() = StatusCode::NOT_FOUND;
-            resp.headers_mut().insert(
-                CONTENT_TYPE,
-                HeaderValue::from_static("application/json; charset=utf-8"),
-            );
-            return resp;
-        }
 
         if p == "/" {
             return self.serve_html(&parts, ROOT_INDEX, StatusCode::OK).await;
         }
-        if !paths::ext(&p).is_empty() {
+        if !statichost::ext(&p).is_empty() {
             return self.serve_asset(&parts, &p).await;
         }
-        self.serve_page(&parts, &p, decoded.ends_with('/')).await
+        self.serve_page(&parts, &p, trailing_slash).await
     }
 
     /// 带扩展名的资源: 直接文件 → RSC 点号路径还原 → RSC 占位符回退; 未命中硬 404,
     /// 绝不回退 HTML (防软 404, 也防 index.html 被当成 sw.js 注册)
     async fn serve_asset(&self, parts: &Parts, p: &str) -> Response<Body> {
-        if paths::ext(p).eq_ignore_ascii_case(".html") && self.exists(p).await {
+        if statichost::ext(p).eq_ignore_ascii_case(".html") && self.exists(p).await {
             return self.serve_html(parts, p, StatusCode::OK).await;
         }
         if let Some(resp) = self.try_serve_file(parts, p, p).await {
@@ -359,21 +247,10 @@ impl NextStatic {
     /// 动态路由占位符 → 逐级父目录 → 404 / SPA 兜底
     async fn serve_page(&self, parts: &Parts, p: &str, has_trailing_slash: bool) -> Response<Body> {
         if self.inner.cfg.trailing_slash && !has_trailing_slash {
-            // 只下发相对 Location, absolute-form 请求携带的外部 Host 不会变成开放重定向
-            let mut loc = utf8_percent_encode(&format!("{p}/"), PATH_ESCAPE).to_string();
-            if let Some(q) = parts.uri.query() {
-                loc.push('?');
-                loc.push_str(q);
-            }
-            let mut resp = Response::new(empty_body());
-            *resp.status_mut() = StatusCode::PERMANENT_REDIRECT;
-            if let Ok(v) = HeaderValue::from_str(&loc) {
-                resp.headers_mut().insert(LOCATION, v);
-            }
-            return resp;
+            return statichost::redirect(parts, &format!("{p}/"));
         }
 
-        let index = paths::join(p, "index.html");
+        let index = statichost::join(p, "index.html");
         if let Some(resp) = self.try_serve_html(parts, &index).await {
             return resp;
         }
@@ -390,7 +267,7 @@ impl NextStatic {
         // 逐级父目录回退: /app/12345 -> /app/index.html; 不含根目录, 根首页兜底由 spa_fallback 控制
         let mut dir = paths::dir(p);
         while dir != "/" {
-            if let Some(resp) = self.try_serve_html(parts, &paths::join(dir, "index.html")).await {
+            if let Some(resp) = self.try_serve_html(parts, &statichost::join(dir, "index.html")).await {
                 return resp;
             }
             dir = paths::dir(dir);
@@ -400,21 +277,10 @@ impl NextStatic {
 
     /// 按静态文件伺服 `fs_path` (支持 Range 与条件请求); `header_path` 用于响应头分类 (原始请求路径)
     async fn try_serve_file(&self, parts: &Parts, fs_path: &str, header_path: &str) -> Option<Response<Body>> {
-        if !self.exists(fs_path).await {
-            return None;
-        }
-        let full = self.full_path(fs_path)?;
-        let req = Request::from_parts(parts.clone(), ());
-        let resp = match ServeFile::new(full).try_call(req).await {
-            Ok(resp) => resp.map(BodyExt::boxed_unsync),
-            Err(_) => return Some(text(StatusCode::INTERNAL_SERVER_ERROR, "internal error")),
-        };
-        if resp.status() == StatusCode::NOT_FOUND {
-            return None; // 索引之后文件被删, 继续后续回退
-        }
-        let mut resp = resp;
-        set_headers(resp.headers_mut(), header_path);
-        Some(resp)
+        self.inner
+            .store
+            .serve_file(parts, fs_path, |h| set_headers(h, header_path))
+            .await
     }
 
     async fn try_serve_html(&self, parts: &Parts, fs_path: &str) -> Option<Response<Body>> {
@@ -426,25 +292,13 @@ impl NextStatic {
 
     /// 输出 HTML 页面, 应用 SEO 钩子与硬化禁缓存
     async fn serve_html(&self, parts: &Parts, fs_path: &str, status: StatusCode) -> Response<Body> {
-        let Ok(mut body) = self.read_html(fs_path).await else {
+        let Ok(mut body) = self.inner.store.read_html(fs_path).await else {
             return self.not_found_asset(parts);
         };
         if let Some(inject) = &self.inner.cfg.seo_inject {
             body = inject(parts, body);
         }
-        let len = body.len();
-        let mut resp = Response::new(if parts.method == Method::HEAD {
-            empty_body()
-        } else {
-            full_body(body)
-        });
-        *resp.status_mut() = status;
-        let h = resp.headers_mut();
-        // HEAD 响应体为空, 显式给出 GET 时的长度
-        h.insert(CONTENT_LENGTH, HeaderValue::from(len));
-        h.insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
-        h.insert(CACHE_CONTROL, HeaderValue::from_static(HTML_NO_STORE));
-        resp
+        statichost::html_response(parts, body, status)
     }
 
     fn custom_not_found(&self, parts: &Parts) -> Option<Response<Body>> {
@@ -454,13 +308,10 @@ impl NextStatic {
     /// 资源类未命中: 自定义处理器或纯 404, 不回退 HTML; 带 no-store, 避免 CDN 缓存
     /// 部署切换期间的 404
     fn not_found_asset(&self, parts: &Parts) -> Response<Body> {
-        let mut resp = self
-            .custom_not_found(parts)
-            .unwrap_or_else(|| text(StatusCode::NOT_FOUND, "404 page not found"));
-        resp.headers_mut()
-            .entry(CACHE_CONTROL)
-            .or_insert(HeaderValue::from_static("no-store"));
-        resp
+        statichost::no_store(
+            self.custom_not_found(parts)
+                .unwrap_or_else(|| text(StatusCode::NOT_FOUND, "404 page not found")),
+        )
     }
 
     /// 页面类未命中: spa_fallback 时回退根 index.html (200); 否则按 404.html → 根 index.html
@@ -483,7 +334,7 @@ impl NextStatic {
 
     /// 导出目录
     pub fn root(&self) -> &Path {
-        &self.inner.cfg.root
+        self.inner.store.root()
     }
 }
 

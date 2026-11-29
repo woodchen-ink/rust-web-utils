@@ -14,6 +14,7 @@
 //! | [`cookieutil`] | 安全默认值的认证 Cookie 与 CSRF double-submit | `cookieutil` |
 //! | [`cronutil`] | 空轮退避、防重叠、去抖聚合队列 | `cronutil` |
 //! | [`nextstatic`] | Next.js 15/16 静态导出托管 | `nextstatic` |
+//! | [`rrstatic`] | React Router 框架模式 (`ssr: false` + `prerender`) 产物托管 | `rrstatic` |
 //!
 //! 默认开启全部模块 (不含 `axum` / `tower`)。按需裁剪:
 //!
@@ -35,6 +36,10 @@ pub mod iputil;
 pub mod nextstatic;
 #[cfg(feature = "resputil")]
 pub mod resputil;
+#[cfg(feature = "rrstatic")]
+pub mod rrstatic;
+#[cfg(any(feature = "nextstatic", feature = "rrstatic"))]
+mod statichost;
 #[cfg(feature = "timex")]
 pub mod timex;
 #[cfg(feature = "uautil")]

@@ -18,7 +18,7 @@ rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
 
 ## Feature
 
-默认开启全部七个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
+默认开启全部八个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
 
 ```toml
 rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
@@ -33,6 +33,7 @@ rust-web-utils = { version = "0.1", default-features = false, features = ["iputi
 | `cookieutil` | 认证 Cookie 与 CSRF | getrandom, base64, subtle, httpdate |
 | `cronutil` | 空轮退避、防重叠、去抖队列 | tokio |
 | `nextstatic` | Next.js 静态导出托管 | tokio, tower-http (fs) |
+| `rrstatic` | React Router 框架模式产物托管 | tokio, tower-http (fs) |
 | `tower` | uautil 的 `BlockBotLayer` / `BrowserOnlyLayer` | tower-layer |
 | `axum` | `resputil::Response` 实现 `IntoResponse`; iputil 读取 `ConnectInfo` | axum |
 

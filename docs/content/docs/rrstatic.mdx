@@ -1,0 +1,95 @@
+---
+title: React Router 静态托管 (rrstatic)
+description: React Router 框架模式 (ssr false + prerender) 产物托管, 尾斜杠规范化、.data 头、兜底壳防软 404、SEO 注入
+---
+
+React Router 框架模式 (`ssr: false` + `prerender`) 构建产物 `build/client` 的托管服务, 与 [nextstatic](/docs/nextstatic) 平行: 同样挂为 Axum `fallback_service`, 同样的缓存、`reload()`、`disable_cache`、API 前缀、`seo_inject` 与 HTML 硬化 no-store。存量 Next.js 项目继续用 nextstatic。
+
+## 产物结构
+
+以 `prerender: ["/", "/about", "/docs/intro"]` 加一个未预渲染的 `/orders/:orderId` 为例:
+
+```
+build/client/index.html              预渲染的首页
+build/client/about/index.html        预渲染页
+build/client/docs/intro/index.html   预渲染页 (该路由有 loader)
+build/client/docs/intro.data         loader 数据, 客户端导航时请求 GET /docs/intro.data
+build/client/__spa-fallback.html     兜底壳, 只渲染根路由; "/" 被预渲染时才生成, 否则兜底壳就是根 index.html
+build/client/assets/*-<hash>.js|css  带 hash 的资源
+build/client/favicon.ico             public/ 原样拷贝
+```
+
+## 解决的问题
+
+| 坑 | 处理 |
+|----|------|
+| `/about` 与 `/about/` 两个地址重复收录 | 都映射到 `about/index.html`; 规范地址不带尾斜杠 (与 `<Link>` 一致), 带尾斜杠且页面存在或将走兜底时 308 去斜杠, 保留查询串, `Location` 只用相对路径 |
+| `.data` 走默认类型、缓存过长 | `Content-Type: text/x-script`, 缓存 `public, max-age=60, stale-while-revalidate=300` |
+| 未预渲染路径的 `.data` 回兜底 HTML, 客户端解析失败 | `.data` 未命中返回纯 404, 客户端拿到真 404 才进错误边界 |
+| 未预渲染的动态路由直达 404 | 页面未命中回兜底壳: 有 `__spa-fallback.html` 用它, 否则用根 `index.html`; 客户端按 URL 渲染 |
+| 兜底一律 200 造成软 404 | `dynamic_routes` 列出动态路由: 匹配到的回 200, 未匹配的回同一份兜底壳 + 404, 客户端仍渲染自己的 404 界面 |
+| 兜底壳文件被当独立页面收录 | 直接请求 `/__spa-fallback.html` 返回 404 |
+| 缺失资源回 HTML | 其它带扩展名的路径未命中一律 404, 不走兜底 |
+| 未注册 API 路径被页面兜底吞掉 | 命中 `api_prefixes` (默认 `/api/`) 返回 JSON 404 `{"code":404,"data":{},"msg":"not found"}` |
+| CDN 缓存旧 HTML 引用已覆盖的资源 | HTML 用 `no-store, no-cache, must-revalidate, max-age=0`; `/assets` 一年 + `immutable` |
+| `index.html` 被当 Service Worker 注册 | `/sw.js` 强制 `no-cache` + `Service-Worker-Allowed: /`, 缺失时硬 404 |
+| 动态 SEO | `seo_inject` 钩子作用于所有 HTML (预渲染页与兜底壳), 拿到的是请求路径 |
+
+## 使用
+
+```rust
+use std::sync::Arc;
+use bytes::Bytes;
+use rust_web_utils::rrstatic::{Config, RRStatic};
+
+let web = RRStatic::new(Config {
+    // 未预渲染的动态路由; 为空时页面未命中一律回兜底壳 + 200 (纯后台 SPA)
+    dynamic_routes: vec!["/orders/:orderId".into(), "/files/*".into()],
+    seo_inject: Some(Arc::new(|req, html: Bytes| seo::render(req.uri.path(), &html))), // 注入内容须自行 HTML 转义
+    // api_prefixes: None 默认 ["/api/"], Some(vec![]) 关闭
+    // disable_cache: 本地开发边构建边看时设 true
+    ..Config::new("./web/build/client")
+})?;
+
+let app = Router::new()
+    .nest("/api", api)
+    .route("/sitemap.xml", get(sitemap)) // 动态 sitemap 等特殊路由在外层先挂
+    .fallback_service(web);              // 其余全部交给静态托管
+```
+
+`seo_inject` 收到的 `Bytes` 是所有请求共享的缓存, 返回新的 `Bytes`; 兜底壳也经过钩子, 按 `req.uri.path()` 区分页面。
+
+不用 Axum 时直接 `web.handle(request).await` 得到 `http::Response<Body>`。
+
+## dynamic_routes 写法
+
+同 React Router 路由模式:
+
+| 写法 | 匹配 |
+|------|------|
+| `/orders/:orderId` | `/orders/123`; 不匹配 `/orders`、`/orders/1/items` |
+| `/files/*` | `/files`、`/files/a`、`/files/a/b` |
+| `/*` | 所有页面 (效果同留空) |
+
+静态段大小写不敏感 (同 React Router 默认), 末尾斜杠忽略。不支持可选段 (`:lang?`), `new` 时返回错误; 需要时把有无该段的写法都列出。非法模式 (不以 `/` 开头、`*` 不在末尾) 同样在 `new` 时报错。
+
+## 解析顺序
+
+非 GET / HEAD → 405 · API 前缀 JSON 404 · 带扩展名: `/__spa-fallback.html` 404 → 直接 `.html` 走 HTML 通道 → 直接文件 → 404 · 页面: 尾斜杠 308 → `x/index.html` → 兜底壳 (`dynamic_routes` 决定 200 / 404) → 两种兜底壳都缺失时纯 404
+
+请求路径先百分号解码再规范化 (`..` 不越过根); 含反斜杠、NUL 或非 UTF-8 时返回 400。最后一段带点号的路径 (如 `/users/john.doe`) 按资源处理, 未命中直接 404。
+
+## 缓存与发布
+
+与 nextstatic 相同:
+
+| 配置 / 方法 | 作用 |
+|-------------|------|
+| `reload()` | 重新遍历产物目录并清空 HTML 缓存; 同步遍历磁盘, 异步上下文里放进 `spawn_blocking`; 失败保留旧快照 |
+| `disable_cache` | 关闭索引与缓存, 每次请求读盘; 只用于本地开发 |
+| `html_cache_max_bytes` | HTML 缓存上限, 零默认 64MB, 负值关闭; 达到上限后新页面每次读盘, 不做淘汰 |
+
+## 独立工具
+
+- `set_headers(&mut headers, path)`: 按路径分类写 `Content-Type` / `Cache-Control`, 自定义静态服务时复用
+- `DATA_CONTENT_TYPE` / `DATA_CACHE_CONTROL` / `HTML_NO_STORE`: 对应响应头常量
