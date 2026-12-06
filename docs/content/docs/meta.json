@@ -1,4 +1,4 @@
 {
   "title": "rust-web-utils",
-  "pages": ["index", "iputil", "uautil", "resputil", "timex", "cookieutil", "cronutil", "nextstatic", "rrstatic"]
+  "pages": ["index", "iputil", "uautil", "resputil", "timex", "cookieutil", "cronutil", "nextstatic", "rrstatic", "mdutil"]
 }

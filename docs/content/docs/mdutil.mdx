@@ -1,0 +1,75 @@
+---
+title: Markdown 渲染 (mdutil)
+description: 中文友好的 Markdown → HTML 渲染, 基于 comrak
+---
+
+基于 [comrak](https://docs.rs/comrak) 的 Markdown 渲染, 默认配置针对中文内容调好, 与 Go 版 [mdutil](https://go-web-utils.czl.net/docs/mdutil) 规则一致, 多个项目共用同一套渲染结果。
+
+## 函数签名
+
+```rust
+pub fn render(md: &str) -> String                       // 默认配置, 不输出内嵌 HTML
+
+impl Renderer {
+    pub fn new() -> Self
+    pub fn with_unsafe(self) -> Self                      // 原样输出内嵌 HTML
+    pub fn with_transform<F>(self, f: F) -> Self          // 追加 AST 改写
+    pub fn with_syntax_highlighter<H>(self, h: H) -> Self // 代码块语法高亮
+    pub fn render(&self, md: &str) -> String
+}
+```
+
+渲染不会失败, 直接返回 `String`。
+
+## 默认能力
+
+| 能力 | 说明 |
+|------|------|
+| GFM | 表格、任务列表、自动链接、删除线 |
+| 中文强调 | 加粗 / 斜体 / 删除线紧贴中文标点也生效, 如 `**运费：**说明`、`**“重要”**提示`; CommonMark 默认规则会原样输出星号 |
+| 中文软换行 | 两个东亚宽字符 (汉字、假名、谚文、`。、` 等 CJK 标点) 之间的段内换行不渲染成空格; 中英文之间保留; 全角逗号冒号 (`，：`) 不算, 与 Go 版一致 |
+| 脚注 | `正文[^1]` + `[^1]: 注释` |
+| 标题 id | 保留中英文字母与数字, 空白与连字符折成单个 `-`, 其余标点去掉, 英文转小写; 重名追加 `-1`、`-2`; 全是标点时用 `section` |
+
+标题 id 示例: `## 运费 说明（2026）` → `<h2 id="运费-说明2026">`, `## Remote Area Fee` → `id="remote-area-fee"`。每次 `render` 使用独立的去重上下文。
+
+## 基本用法
+
+```rust
+use std::sync::LazyLock;
+use rust_web_utils::mdutil::{self, Renderer};
+
+// 用户提交的内容: 默认配置, 内嵌 HTML 被替换为注释, javascript: 链接被清空
+let html = mdutil::render(&comment);
+
+// 只有管理员能写的正文: 允许内嵌 HTML (iframe、复杂表格)
+static ARTICLE_MD: LazyLock<Renderer> = LazyLock::new(|| Renderer::new().with_unsafe());
+let html = ARTICLE_MD.render(&post.content);
+```
+
+## 追加扩展
+
+AST 改写 (外链加 `target`、图片懒加载) 用 `with_transform`, 在解析后、渲染前按追加顺序执行; 代码高亮用 `with_syntax_highlighter` 传入 comrak 的 `SyntaxHighlighterAdapter` 实现。AST 与适配器类型从 `mdutil::comrak` 引用, 保证与本库同一版本:
+
+```rust
+use rust_web_utils::mdutil::{Renderer, comrak::nodes::{AstNode, NodeValue}};
+
+fn external_links<'a>(root: &'a AstNode<'a>) {
+    for node in root.descendants() {
+        if let NodeValue::Link(link) = &mut node.data_mut().value {
+            if link.url.starts_with("http") {
+                link.title = "外部链接".into();
+            }
+        }
+    }
+}
+
+let md = Renderer::new().with_unsafe().with_transform(external_links);
+```
+
+## 约定
+
+- `Renderer` 创建后只读, `Send + Sync`, 在 `LazyLock` 或应用状态里创建一次即可
+- 前端文章目录通常直接读渲染结果里的标题 id; 升级本库若改变了渲染结果, 已入库的 HTML 需要重新渲染
+- 渲染结果不做 XSS 过滤: `with_unsafe` 只用于可信作者写的内容
+- 与 Go 版的输出差异 (脚注标记、标题 id 取值) 见[快速开始](/docs#与-go-版的差异)

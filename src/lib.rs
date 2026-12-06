@@ -15,6 +15,7 @@
 //! | [`cronutil`] | 空轮退避、防重叠、去抖聚合队列 | `cronutil` |
 //! | [`nextstatic`] | Next.js 15/16 静态导出托管 | `nextstatic` |
 //! | [`rrstatic`] | React Router 框架模式 (`ssr: false` + `prerender`) 产物托管 | `rrstatic` |
+//! | [`mdutil`] | 中文友好的 Markdown 渲染 (GFM、脚注、保留中文的标题 id) | `mdutil` |
 //!
 //! 默认开启全部模块 (不含 `axum` / `tower`)。按需裁剪:
 //!
@@ -32,6 +33,8 @@ pub mod cookieutil;
 pub mod cronutil;
 #[cfg(feature = "iputil")]
 pub mod iputil;
+#[cfg(feature = "mdutil")]
+pub mod mdutil;
 #[cfg(feature = "nextstatic")]
 pub mod nextstatic;
 #[cfg(feature = "resputil")]

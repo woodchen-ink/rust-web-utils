@@ -10,6 +10,7 @@ const modules = [
   { name: 'cronutil', desc: '空轮退避、防重叠、去抖聚合队列' },
   { name: 'nextstatic', desc: 'Next.js 15/16 静态导出托管, RSC 头与动态路由回退' },
   { name: 'rrstatic', desc: 'React Router 预渲染产物托管, .data 头与兜底壳防软 404' },
+  { name: 'mdutil', desc: '中文友好的 Markdown 渲染, GFM、脚注与保留中文的标题 id' },
 ];
 
 const install = `[dependencies]

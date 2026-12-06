@@ -20,6 +20,7 @@ CZL Rust Web 服务公共工具库, 与 Go 版 [go-web-utils](https://github.com
 | `cronutil` | 空轮指数退避、单实例防重叠、去抖聚合队列 (Tokio) |
 | `nextstatic` | Next.js 15/16 静态导出托管: RSC 头、动态路由回退、防软 404、SEO 注入 |
 | `rrstatic` | React Router 框架模式 (`ssr: false` + `prerender`) 产物托管: 尾斜杠规范化、`.data` 头、兜底壳 + `dynamic_routes` 防软 404、SEO 注入 |
+| `mdutil` | 中文友好的 Markdown 渲染: GFM、加粗 / 删除线紧贴中文标点生效、中文软换行不出空格、脚注、保留中文的标题 id |
 
 基于 `http` crate 的通用类型实现, 不绑定框架; `axum` feature 提供 `IntoResponse` 与 `ConnectInfo` 支持, `tower` feature 提供中间件。
 
@@ -36,7 +37,7 @@ rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
 rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
 ```
 
-最低 Rust 版本 1.88。
+最低 Rust 版本 1.89。
 
 ## 示例
 

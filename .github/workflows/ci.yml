@@ -33,7 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        toolchain: ['pinned', '1.88']
+        toolchain: ['pinned', '1.89']
     steps:
       - uses: actions/checkout@v5
       - name: select toolchain
@@ -55,7 +55,7 @@ jobs:
       - name: each feature builds alone
         run: |
           cargo check --no-default-features
-          for f in iputil uautil resputil timex cookieutil cronutil nextstatic rrstatic tower axum; do
+          for f in iputil uautil resputil timex cookieutil cronutil nextstatic rrstatic mdutil tower axum; do
             echo "::group::$f"
             cargo check --no-default-features --features "$f"
             echo "::endgroup::"

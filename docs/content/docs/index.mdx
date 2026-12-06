@@ -18,7 +18,7 @@ rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
 
 ## Feature
 
-默认开启全部八个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
+默认开启全部九个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
 
 ```toml
 rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
@@ -34,10 +34,11 @@ rust-web-utils = { version = "0.1", default-features = false, features = ["iputi
 | `cronutil` | 空轮退避、防重叠、去抖队列 | tokio |
 | `nextstatic` | Next.js 静态导出托管 | tokio, tower-http (fs) |
 | `rrstatic` | React Router 框架模式产物托管 | tokio, tower-http (fs) |
+| `mdutil` | 中文友好的 Markdown 渲染 | comrak |
 | `tower` | uautil 的 `BlockBotLayer` / `BrowserOnlyLayer` | tower-layer |
 | `axum` | `resputil::Response` 实现 `IntoResponse`; iputil 读取 `ConnectInfo` | axum |
 
-所有模块都基于 [`http`](https://docs.rs/http) crate 的 `HeaderMap` / `Request` / `Response`, hyper、Axum、tower 生态都能直接用。最低 Rust 版本 1.88。
+所有模块都基于 [`http`](https://docs.rs/http) crate 的 `HeaderMap` / `Request` / `Response`, hyper、Axum、tower 生态都能直接用。最低 Rust 版本 1.89。
 
 ## Axum 装配示例
 
@@ -70,12 +71,14 @@ async fn main() {
 |----|-------|---------|
 | 函数命名 | `GetClientIP` / `IsBot` | `client_ip` / `is_bot` (Rust 不加 `get_` 前缀) |
 | `TrustedProxies.ClientIP` 返回值 | `string` | `IpAddr`, IPv4 映射地址 (`::ffff:a.b.c.d`) 规范化为 IPv4, 可直接作限流键 |
-| 可信头里的纯 IPv6 (如 `2001:db8::1:2`) | 按"去端口"截掉最后一组 | 先整体按 IP 解析, 失败才去端口 |
 | resputil 空数据 | 反射识别 nil slice 输出 `[]` | Rust 无 nil slice: 序列化为 `null` 的值归一为 `{}`, 列表用 `Vec` 自然输出 `[]` |
 | `AddCustomBotPattern` 返回值 | 移除函数 | `PatternRemover`, 调 `.remove()` 移除 |
 | cronutil `Debounced` 回调 | 同步函数 | async 函数, 运行在 Tokio 任务里; `close()` 为 async 并等待在途批次完成 |
 | cookieutil 下发 | 写 `http.ResponseWriter` | 追加 `Set-Cookie` 到 `HeaderMap`; 名称非法返回错误而不是静默丢弃 |
 | nextstatic 直接请求 `.html` | 原样作为文件伺服 | 走 HTML 通道 (SEO 注入 + no-store) |
+| mdutil 底层与扩展方式 | goldmark, `WithExtensions` 追加 goldmark 扩展, `Render` 返回 `error` | comrak, `with_transform` / `with_syntax_highlighter`, `render` 不会失败 |
+| mdutil 标题 id 取值 | 标题源码行, 链接地址等 Markdown 源码也进 id | 标题纯文本, 链接只取文字 |
+| mdutil 脚注 / 任务列表标记 | goldmark 风格 (`#fn:1`、`<div class="footnotes">`) | GFM 风格 (`#fn-1`、`<section class="footnotes">`), `footnotes` / `footnote-ref` / `footnote-backref` 类名相同 |
 
 `syncsdk` (CZL Connect 数据同步客户端) 暂无 Rust 版。
 
