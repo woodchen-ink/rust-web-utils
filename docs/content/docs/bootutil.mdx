@@ -1,0 +1,52 @@
+---
+title: 启动调优 (bootutil)
+description: 进程启动时的默认调优, 每项默认开启、可单独关闭
+---
+
+服务在 `main` 开头调用一次, 处理"每个 Rust 服务都该做、却容易漏"的进程级设置。Rust 版独有, Go 运行时自带句柄提升, 没有对应包。
+
+## 用法
+
+```rust
+use rust_web_utils::bootutil::Boot;
+
+fn main() {
+    init_tracing(); // 先初始化 tracing, 报告与 panic 日志才有去处
+    let report = Boot::new()
+        // .panic_hook(false) // 已有自定义 panic hook (Sentry 等) 时关掉
+        .apply();
+    // apply() 已自动记一条日志: 全部成功为 info, 有失败为 warn
+    let _ = report;
+}
+```
+
+`apply()` 不会 panic, 也不会因为某项失败而跳过后续项; 结果按执行顺序放进 `Report`, `Display` 输出单行 `nofile=applied(1024 -> 524288), panic_hook=applied(tracing), ...`。
+
+## 调优项
+
+| 项 (常量) | 作用 | 默认 | feature |
+|-----------|------|------|---------|
+| `NOFILE` | 文件句柄软上限提到硬上限, macOS 另受 `kern.maxfilesperproc` 限制; 非 Unix 跳过 | 开 | `bootutil` |
+| `PANIC_HOOK` | panic 改走 `tracing::error!` (target `panic`, 字段 `thread` / `location`, 设置 `RUST_BACKTRACE` 时带 `backtrace`); 还没有全局 subscriber 时回退原 hook | 开 | `bootutil` |
+| `RUSTLS` | 安装 rustls 进程级加密后端 aws-lc-rs; 已装过则不动 | 开 | `bootutil-rustls` |
+
+### 为什么需要
+
+- **句柄上限**: systemd 默认软上限 1024, containerd 2.x 起容器也继承这一默认。Go 1.19+ 启动时自动把软上限提到硬上限, Rust 标准库与 tokio 不做, 连接一多就报 `Too many open files`
+- **panic 日志**: 默认 hook 往 stderr 写纯文本, 与 JSON 日志不在同一结构里, 按字段检索时会漏
+- **rustls 后端**: 依赖图里同时出现 aws-lc-rs 与 ring 时 rustls 无法自动选择, 首次建 TLS 连接即 panic
+
+## 结果
+
+| `Outcome` | 含义 |
+|-----------|------|
+| `Applied(s)` | 已调整, `s` 为调整内容 |
+| `Unchanged(s)` | 已是目标状态 |
+| `Skipped(s)` | 未执行: `disabled` 或平台不支持 |
+| `Failed(s)` | 执行失败, 不影响其它项与启动 |
+
+`report.get(NOFILE)` 按项名取结果, `report.has_failure()` 判断是否有失败项。
+
+## 收录标准
+
+新增调优项须同时满足: 只能 / 必须在启动时做; 与业务无关; 默认值在任何机器上都安全且可重复执行; 失败只记入报告不 panic。新增项默认开启, 需要额外依赖时挂子 feature。换内存分配器 (需 `#[global_allocator]` 静态声明)、进程启动前才生效的环境变量 (如 `MALLOC_ARENA_MAX`) 不收录。

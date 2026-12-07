@@ -1,9 +1,9 @@
 [package]
 name = "rust-web-utils"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.89"
-description = "Lightweight web utilities: client IP & trusted proxies, bot/browser detection, unified JSON response, business timezone, auth cookies + CSRF, cron guards, Next.js static export and React Router SPA hosting, CJK-friendly Markdown rendering"
+description = "Lightweight web utilities: client IP & trusted proxies, bot/browser detection, unified JSON response, business timezone, auth cookies + CSRF, cron guards, startup tuning, Next.js static export and React Router SPA hosting, CJK-friendly Markdown rendering"
 license = "MIT"
 repository = "https://github.com/woodchen-ink/rust-web-utils"
 homepage = "https://rust-web-utils.czl.net"
@@ -14,8 +14,8 @@ categories = ["web-programming", "web-programming::http-server"]
 exclude = ["docs/", ".github/", "CLAUDE.md"]
 
 [features]
-# 默认开启全部九个模块; 按需裁剪时 default-features = false 后逐个开启
-default = ["iputil", "uautil", "resputil", "timex", "cookieutil", "cronutil", "nextstatic", "rrstatic", "mdutil"]
+# 默认开启全部十个模块; 按需裁剪时 default-features = false 后逐个开启
+default = ["iputil", "uautil", "resputil", "timex", "cookieutil", "cronutil", "nextstatic", "rrstatic", "mdutil", "bootutil"]
 iputil = []
 uautil = []
 resputil = ["dep:serde", "dep:serde_json", "dep:bytes", "dep:http-body-util"]
@@ -41,6 +41,9 @@ rrstatic = [
     "dep:percent-encoding",
 ]
 mdutil = ["dep:comrak"]
+bootutil = ["dep:rlimit", "dep:tracing"]
+# bootutil 的 rustls 进程级加密后端安装 (aws-lc-rs)
+bootutil-rustls = ["bootutil", "dep:rustls"]
 # uautil 的 tower 中间件 (BlockBotLayer / BrowserOnlyLayer)
 tower = ["uautil", "dep:tower-layer", "dep:tower-service", "dep:bytes", "dep:http-body-util"]
 # axum 集成: resputil::Response 实现 IntoResponse, iputil 读取 ConnectInfo
@@ -60,6 +63,7 @@ getrandom = { version = "0.4", optional = true }
 http-body-util = { version = "0.1", optional = true }
 httpdate = { version = "1", optional = true }
 percent-encoding = { version = "2", optional = true }
+rustls = { version = "0.23", optional = true, default-features = false, features = ["std", "aws_lc_rs"] }
 serde = { version = "1", optional = true }
 serde_json = { version = "1", optional = true }
 subtle = { version = "2.6", optional = true }
@@ -67,6 +71,10 @@ tokio = { version = "1.40", optional = true, default-features = false }
 tower-http = { version = "0.7", optional = true, default-features = false, features = ["fs"] }
 tower-layer = { version = "0.3", optional = true }
 tower-service = { version = "0.3", optional = true }
+tracing = { version = "0.1.44", optional = true, default-features = false, features = ["std"] }
+
+[target.'cfg(unix)'.dependencies]
+rlimit = { version = "0.12", optional = true }
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }

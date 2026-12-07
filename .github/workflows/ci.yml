@@ -55,7 +55,7 @@ jobs:
       - name: each feature builds alone
         run: |
           cargo check --no-default-features
-          for f in iputil uautil resputil timex cookieutil cronutil nextstatic rrstatic mdutil tower axum; do
+          for f in iputil uautil resputil timex cookieutil cronutil nextstatic rrstatic mdutil bootutil bootutil-rustls tower axum; do
             echo "::group::$f"
             cargo check --no-default-features --features "$f"
             echo "::endgroup::"

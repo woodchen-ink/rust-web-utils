@@ -16,6 +16,7 @@
 //! | [`nextstatic`] | Next.js 15/16 静态导出托管 | `nextstatic` |
 //! | [`rrstatic`] | React Router 框架模式 (`ssr: false` + `prerender`) 产物托管 | `rrstatic` |
 //! | [`mdutil`] | 中文友好的 Markdown 渲染 (GFM、脚注、保留中文的标题 id) | `mdutil` |
+//! | [`bootutil`] | 启动默认调优: 句柄上限、panic 日志、rustls 加密后端 | `bootutil` (`bootutil-rustls` 开 rustls 项) |
 //!
 //! 默认开启全部模块 (不含 `axum` / `tower`)。按需裁剪:
 //!
@@ -27,6 +28,8 @@
 //! 完整文档: <https://rust-web-utils.czl.net/docs>
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "bootutil")]
+pub mod bootutil;
 #[cfg(feature = "cookieutil")]
 pub mod cookieutil;
 #[cfg(feature = "cronutil")]

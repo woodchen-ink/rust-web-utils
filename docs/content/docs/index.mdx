@@ -18,7 +18,7 @@ rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
 
 ## Feature
 
-默认开启全部九个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
+默认开启全部十个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
 
 ```toml
 rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
@@ -35,6 +35,8 @@ rust-web-utils = { version = "0.1", default-features = false, features = ["iputi
 | `nextstatic` | Next.js 静态导出托管 | tokio, tower-http (fs) |
 | `rrstatic` | React Router 框架模式产物托管 | tokio, tower-http (fs) |
 | `mdutil` | 中文友好的 Markdown 渲染 | comrak |
+| `bootutil` | 启动默认调优 (句柄上限、panic 日志) | rlimit (仅 Unix), tracing |
+| `bootutil-rustls` | bootutil 增加 rustls 加密后端安装项 | rustls (aws-lc-rs) |
 | `tower` | uautil 的 `BlockBotLayer` / `BrowserOnlyLayer` | tower-layer |
 | `axum` | `resputil::Response` 实现 `IntoResponse`; iputil 读取 `ConnectInfo` | axum |
 
@@ -65,7 +67,7 @@ async fn main() {
 
 ## 与 Go 版的差异
 
-语义对齐, 只在 Rust 惯用法与 Go 版已知缺陷处有区别:
+语义对齐, 只在 Rust 惯用法与 Go 版已知缺陷处有区别; `bootutil` 为 Rust 版独有 (Go 运行时自带句柄提升, 无 rustls 与 panic hook 问题):
 
 | 点 | Go 版 | Rust 版 |
 |----|-------|---------|
