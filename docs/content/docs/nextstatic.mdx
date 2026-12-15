@@ -36,6 +36,7 @@ let web = NextStatic::new(Config {
     // disable_cache: 本地开发边构建边看时设 true
     ..Config::new("./web/out")
 })?;
+// 可选: .with_max_cached_file_bytes(4 << 20) 调整静态文件进内存缓存的单文件上限 (默认 1MB)
 
 let app = Router::new()
     .nest("/api", api)
@@ -55,13 +56,16 @@ let app = Router::new()
 
 ## 缓存与发布
 
-`new` 时遍历一次导出目录建立文件索引, 之后路径解析只查内存, 扫描器打随机路径不产生磁盘访问; HTML 首次读盘后留在内存。
+`new` 时遍历一次导出目录建立文件索引, 之后路径解析只查内存, 扫描器打随机路径不产生磁盘访问。HTML 与不超过 1MB 的静态文件 (JS / CSS / RSC `.txt` 等) 首次读盘后留在内存, 命中后不再访问磁盘; `0.1.4` 之前只缓存 HTML。内存直出的响应头 (`Content-Type`、`Content-Length`、`Last-Modified`、`ETag`、`Accept-Ranges`) 与条件请求的 304 / 412 规则同读盘路径。
+
+超过单文件上限的文件、带 `Range` 的请求、总量满了之后的文件每次读盘流式输出, 不占缓存。导出目录按不可变对待: 文件进缓存后磁盘上再改动要到 `reload()` 才生效, 发布新版本的做法是切换目录后调用 `reload()`。内存占用上限即 `html_cache_max_bytes` (默认 64MB), 静态文件多的站点按产物体积调大, 让 HTML 与常用资源都放得下。
 
 | 配置 / 方法 | 作用 |
 |-------------|------|
-| `reload()` | 重新遍历导出目录并清空 HTML 缓存; 同步遍历磁盘, 异步上下文里放进 `spawn_blocking`; 失败保留旧快照 |
+| `reload()` | 重新遍历导出目录并清空内容缓存; 同步遍历磁盘, 异步上下文里放进 `spawn_blocking`; 失败保留旧快照 |
 | `disable_cache` | 关闭索引与缓存, 每次请求读盘; 只用于本地开发 |
-| `html_cache_max_bytes` | HTML 缓存上限, 零默认 64MB, 负值关闭; 达到上限后新页面每次读盘, 不做淘汰 |
+| `html_cache_max_bytes` | 内容缓存总量上限 (HTML 与静态文件共用, 字段名沿用旧称), 零默认 64MB, 负值关闭; 达到上限后未进缓存的文件每次读盘, 不做淘汰 |
+| `with_max_cached_file_bytes(n)` | 静态文件进缓存的单文件上限, 默认 1MB; `0` 只缓存 HTML。`0.1.4` 起, 构造后链式调用 |
 
 索引区分大小写 (各操作系统一致), 收录指向文件的符号链接, 不展开符号链接目录。
 

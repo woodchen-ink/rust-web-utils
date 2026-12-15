@@ -81,13 +81,14 @@ let app = Router::new()
 
 ## 缓存与发布
 
-与 nextstatic 相同:
+与 nextstatic 相同 (HTML 与不超过 1MB 的静态文件首次读盘后留在内存, 详见 [nextstatic 缓存与发布](/docs/nextstatic#缓存与发布)):
 
 | 配置 / 方法 | 作用 |
 |-------------|------|
-| `reload()` | 重新遍历产物目录并清空 HTML 缓存; 同步遍历磁盘, 异步上下文里放进 `spawn_blocking`; 失败保留旧快照 |
+| `reload()` | 重新遍历产物目录并清空内容缓存; 同步遍历磁盘, 异步上下文里放进 `spawn_blocking`; 失败保留旧快照 |
 | `disable_cache` | 关闭索引与缓存, 每次请求读盘; 只用于本地开发 |
-| `html_cache_max_bytes` | HTML 缓存上限, 零默认 64MB, 负值关闭; 达到上限后新页面每次读盘, 不做淘汰 |
+| `html_cache_max_bytes` | 内容缓存总量上限 (HTML 与静态文件共用, 字段名沿用旧称), 零默认 64MB, 负值关闭; 达到上限后未进缓存的文件每次读盘, 不做淘汰 |
+| `with_max_cached_file_bytes(n)` | 静态文件进缓存的单文件上限, 默认 1MB; `0` 只缓存 HTML。`0.1.4` 起, 构造后链式调用 |
 
 ## 独立工具
 

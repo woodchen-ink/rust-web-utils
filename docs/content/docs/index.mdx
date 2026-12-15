@@ -78,6 +78,7 @@ async fn main() {
 | cronutil `Debounced` 回调 | 同步函数 | async 函数, 运行在 Tokio 任务里; `close()` 为 async 并等待在途批次完成 |
 | cookieutil 下发 | 写 `http.ResponseWriter` | 追加 `Set-Cookie` 到 `HeaderMap`; 名称非法返回错误而不是静默丢弃 |
 | nextstatic 直接请求 `.html` | 原样作为文件伺服 | 走 HTML 通道 (SEO 注入 + no-store) |
+| nextstatic / rrstatic 静态文件读盘 | 每次请求 `http.ServeFile` (sendfile), 不输出 `ETag` | 不超过 1MB 的文件首次读盘后留在内存, 与 HTML 共用 `html_cache_max_bytes`, `reload()` 前不感知磁盘改动; 输出 `ETag` (修改时间 + 大小), 支持 `If-None-Match` / `If-Match` |
 | mdutil 底层与扩展方式 | goldmark, `WithExtensions` 追加 goldmark 扩展, `Render` 返回 `error` | comrak, `with_transform` / `with_syntax_highlighter`, `render` 不会失败 |
 | mdutil 标题 id 取值 | 标题源码行, 链接地址等 Markdown 源码也进 id | 标题纯文本, 链接只取文字 |
 | mdutil 脚注 / 任务列表标记 | goldmark 风格 (`#fn:1`、`<div class="footnotes">`) | GFM 风格 (`#fn-1`、`<section class="footnotes">`), `footnotes` / `footnote-ref` / `footnote-backref` 类名相同 |

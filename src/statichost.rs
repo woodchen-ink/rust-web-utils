@@ -1,15 +1,20 @@
-//! nextstatic / rrstatic 共用的静态托管底座: 请求路径解码、导出目录快照 (文件索引 + HTML 缓存)、
+//! nextstatic / rrstatic 共用的静态托管底座: 请求路径解码、导出目录快照 (文件索引 + 文件内容缓存)、
 //! 静态文件与 HTML 输出。crate 内部模块, 对外行为由两个托管模块各自定义
 
 mod cache;
+mod conditional;
+mod file;
 mod paths;
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
 use bytes::Bytes;
-use http::header::{ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, LOCATION, X_CONTENT_TYPE_OPTIONS};
+use http::header::{
+    ALLOW, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, HeaderValue, LOCATION, RANGE, X_CONTENT_TYPE_OPTIONS,
+};
 use http::request::Parts;
 use http::{HeaderMap, Method, Request, Response, StatusCode};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -17,7 +22,8 @@ use http_body_util::{BodyExt, Empty, Full};
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use tower_http::services::ServeFile;
 
-use cache::Snapshot;
+use cache::{Lookup, Snapshot};
+use file::Loaded;
 pub use paths::HTML_NO_STORE;
 pub(crate) use paths::{clean, ext, join, set, set_common_headers};
 
@@ -147,21 +153,35 @@ pub(crate) fn html_response(parts: &Parts, body: Bytes, status: StatusCode) -> R
     resp
 }
 
+/// 非 HTML 文件进内存缓存的默认单文件上限
+const DEFAULT_MAX_CACHED_FILE_BYTES: u64 = 1 << 20;
+
+/// `ServeFile` 读盘块的默认大小 (tower-http 默认值)
+const SERVE_CHUNK_MIN: u64 = 64 << 10;
+
+/// 已知文件大小时 `ServeFile` 读盘块的上限。每块是一次阻塞线程池往返, 也是每个进行中的下载占用的
+/// 内存。examples/static_bench 在 2 核 Linux 容器、64 并发下读 4MB 文件: 64KB 约 230 次/秒,
+/// 256KB 约 565, 512KB 约 660, 1MB 约 740; 256KB 拿到大部分收益, 再大内存翻倍而收益递减
+const SERVE_CHUNK_MAX: u64 = 256 << 10;
+
 /// 导出目录及其快照; `disable_cache` 时快照恒为 `None`, 每次请求读盘
 pub(crate) struct Store {
     root: PathBuf,
     disable_cache: bool,
-    html_cache_max_bytes: i64,
+    cache_max_bytes: i64,
+    max_cached_file_bytes: AtomicU64,
     snap: RwLock<Option<Arc<Snapshot>>>,
 }
 
 impl Store {
-    /// 只记录配置, 不遍历磁盘; 调用方随后执行 [`Store::reload`]
-    pub(crate) fn new(root: PathBuf, disable_cache: bool, html_cache_max_bytes: i64) -> Self {
+    /// 只记录配置, 不遍历磁盘; 调用方随后执行 [`Store::reload`]。`cache_max_bytes` 是 HTML 与
+    /// 静态文件共用的内容缓存总量上限 (零取默认值, 负值不缓存内容)
+    pub(crate) fn new(root: PathBuf, disable_cache: bool, cache_max_bytes: i64) -> Self {
         Self {
             root,
             disable_cache,
-            html_cache_max_bytes,
+            cache_max_bytes,
+            max_cached_file_bytes: AtomicU64::new(DEFAULT_MAX_CACHED_FILE_BYTES),
             snap: RwLock::new(None),
         }
     }
@@ -170,12 +190,18 @@ impl Store {
         &self.root
     }
 
-    /// 重新遍历导出目录并整体替换快照; 失败时保留旧快照。`disable_cache` 时是空操作
+    /// 非 HTML 文件进内存缓存的单文件上限; 零表示只缓存 HTML
+    pub(crate) fn set_max_cached_file_bytes(&self, max: u64) {
+        self.max_cached_file_bytes.store(max, Ordering::Relaxed);
+    }
+
+    /// 重新遍历导出目录并整体替换快照 (内容缓存随旧快照丢弃); 失败时保留旧快照。
+    /// `disable_cache` 时是空操作
     pub(crate) fn reload(&self) -> io::Result<()> {
         if self.disable_cache {
             return Ok(());
         }
-        let snap = Snapshot::build(&self.root, self.html_cache_max_bytes)?;
+        let snap = Snapshot::build(&self.root, self.cache_max_bytes)?;
         *self.snap.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(snap));
         Ok(())
     }
@@ -198,51 +224,111 @@ impl Store {
         Some(full)
     }
 
+    /// 有快照时只查索引, 不碰磁盘
     pub(crate) async fn exists(&self, fs_path: &str) -> bool {
         match self.snapshot() {
             Some(s) => s.contains(fs_path),
-            None => match self.full_path(fs_path) {
-                Some(full) => tokio::fs::metadata(full).await.is_ok_and(|m| m.is_file()),
-                None => false,
-            },
+            None => self.is_file(fs_path).await,
         }
     }
 
+    async fn is_file(&self, fs_path: &str) -> bool {
+        match self.full_path(fs_path) {
+            Some(full) => tokio::fs::metadata(full).await.is_ok_and(|m| m.is_file()),
+            None => false,
+        }
+    }
+
+    /// 读 HTML 原文; 有快照时首次读盘后留在内存 (不受单文件上限约束), 缓存命中不碰磁盘
     pub(crate) async fn read_html(&self, fs_path: &str) -> io::Result<Bytes> {
+        let snap = self.snapshot();
+        let lookup = snap.as_ref().map(|s| s.lookup(fs_path));
+        if let Some(Lookup::Hit(file)) = lookup {
+            return Ok(file.body());
+        }
         let full = self
             .full_path(fs_path)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "path outside export root"))?;
-        let Some(snap) = self.snapshot() else {
-            return tokio::fs::read(&full).await.map(Bytes::from);
-        };
-        if let Some(body) = snap.cached_html(fs_path) {
-            return Ok(body);
+        if let (Some(snap), Some(Lookup::Miss)) = (snap, lookup)
+            && let Loaded::File(file) = file::read(full.clone(), None).await?
+        {
+            return Ok(snap.store(fs_path, file).body());
         }
-        let body = Bytes::from(tokio::fs::read(&full).await?);
-        Ok(snap.store_html(fs_path, body))
+        tokio::fs::read(&full).await.map(Bytes::from)
     }
 
     /// 按静态文件伺服 `fs_path` (支持 Range 与条件请求), 再由 `headers` 按请求路径分类改写响应头;
-    /// 文件不存在时返回 `None`
+    /// 文件不存在时返回 `None`。
+    ///
+    /// 有快照时, 不超过单文件上限的文件首次读盘后留在内存, 之后不带 `Range` 的请求由内存直出
+    /// (响应头与条件请求规则同 `ServeFile`); 带 `Range` 的请求、超限文件、缓存总量已满后的文件,
+    /// 以及无快照 (`disable_cache`) 时, 交给 `ServeFile` 读盘
     pub(crate) async fn serve_file(
         &self,
         parts: &Parts,
         fs_path: &str,
         headers: impl FnOnce(&mut HeaderMap),
     ) -> Option<Response<Body>> {
-        if !self.exists(fs_path).await {
+        let Some(snap) = self.snapshot() else {
+            if !self.is_file(fs_path).await {
+                return None;
+            }
+            return serve_from_disk(parts, self.full_path(fs_path)?, None, headers).await;
+        };
+        if !snap.contains(fs_path) {
             return None;
         }
         let full = self.full_path(fs_path)?;
-        let req = Request::from_parts(parts.clone(), ());
-        let mut resp = match ServeFile::new(full).try_call(req).await {
-            Ok(resp) => resp.map(BodyExt::boxed_unsync),
-            Err(_) => return Some(text(StatusCode::INTERNAL_SERVER_ERROR, "internal error")),
+        let ranged = parts.headers.contains_key(RANGE);
+        let max_len = self.max_cached_file_bytes.load(Ordering::Relaxed);
+        let cached = match snap.lookup(fs_path) {
+            Lookup::Hit(file) => Ok(file),
+            Lookup::Bypass(len) => Err(len),
+            Lookup::Miss if ranged || max_len == 0 => Err(None),
+            Lookup::Miss => match file::read(full.clone(), Some(max_len)).await {
+                Ok(Loaded::File(file)) => Ok(snap.store(fs_path, file)),
+                Ok(Loaded::TooLarge(len)) => {
+                    snap.bypass(fs_path, len);
+                    Err(Some(len))
+                }
+                // 索引之后文件被删等: 交给 ServeFile 按原有规则处理
+                Err(_) => Err(None),
+            },
         };
-        if resp.status() == StatusCode::NOT_FOUND {
-            return None; // 索引之后文件被删, 继续后续回退
+        match cached {
+            Ok(file) if !ranged => {
+                let mut resp = file.respond(parts);
+                headers(resp.headers_mut());
+                Some(resp)
+            }
+            Ok(file) => serve_from_disk(parts, full, Some(file.len() as u64), headers).await,
+            Err(len) => serve_from_disk(parts, full, len, headers).await,
         }
-        headers(resp.headers_mut());
-        Some(resp)
     }
+}
+
+/// 交给 tower-http `ServeFile` 读盘输出; `len` 为已知的文件大小。文件不存在时返回 `None`
+async fn serve_from_disk(
+    parts: &Parts,
+    full: PathBuf,
+    len: Option<u64>,
+    headers: impl FnOnce(&mut HeaderMap),
+) -> Option<Response<Body>> {
+    let mut svc = ServeFile::new(full);
+    if let Some(len) = len {
+        let chunk = len.clamp(SERVE_CHUNK_MIN, SERVE_CHUNK_MAX);
+        svc = svc.with_buf_chunk_size(usize::try_from(chunk).unwrap_or(usize::MAX));
+    }
+    let req = Request::from_parts(parts.clone(), ());
+    let mut resp = match svc.try_call(req).await {
+        Ok(resp) => resp.map(BodyExt::boxed_unsync),
+        // 索引之后文件被删 (ServeFile 以 io 错误而非 404 报告), 继续后续回退
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return None,
+        Err(_) => return Some(text(StatusCode::INTERNAL_SERVER_ERROR, "internal error")),
+    };
+    if resp.status() == StatusCode::NOT_FOUND {
+        return None;
+    }
+    headers(resp.headers_mut());
+    Some(resp)
 }

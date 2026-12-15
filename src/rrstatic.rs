@@ -40,8 +40,10 @@
 //!
 //! # 缓存
 //!
-//! [`RRStatic::new`] 遍历一次产物目录建立文件索引, 之后路径解析只查内存; HTML 首次读盘后留在
-//! 内存 (总量上限 `html_cache_max_bytes`)。运行期替换产物目录后调用 [`RRStatic::reload`] 或重启;
+//! [`RRStatic::new`] 遍历一次产物目录建立文件索引, 之后路径解析只查内存; HTML 与不超过 1MB 的静态文件
+//! 首次读盘后留在内存 (两者共用总量上限 `html_cache_max_bytes`, 单文件上限用
+//! [`RRStatic::with_max_cached_file_bytes`] 调整), 命中后不再访问磁盘。更大的文件、带 `Range` 的请求
+//! 与总量满了之后的文件每次读盘流式输出。运行期替换产物目录后调用 [`RRStatic::reload`] 或重启;
 //! 本地开发边构建边看效果时设 `disable_cache`。索引区分大小写 (各操作系统一致), 不展开符号链接目录。
 //!
 //! 完整文档: <https://rust-web-utils.czl.net/docs/rrstatic>
@@ -95,9 +97,11 @@ pub struct Config {
     /// 未预渲染的动态路由 (React Router 路由模式, 如 `/orders/:orderId`、`/files/*`)。
     /// 为空时页面未命中一律回兜底壳 + 200; 非空时匹配到的回 200, 其余回兜底壳 + 404
     pub dynamic_routes: Vec<String>,
-    /// 关闭文件索引与 HTML 缓存, 每次请求读盘; 只用于本地开发
+    /// 关闭文件索引与内容缓存, 每次请求读盘; 只用于本地开发
     pub disable_cache: bool,
-    /// HTML 内存缓存总量上限; 零默认 64MB, 负值关闭 HTML 缓存 (文件索引仍生效); 达到上限后新页面每次读盘
+    /// 内容缓存 (HTML 与小静态文件共用) 的总量上限, 字节; 零默认 64MB, 负值关闭内容缓存
+    /// (文件索引仍生效)。达到上限后未进缓存的文件每次读盘, 不做淘汰。
+    /// 字段名沿用 0.1.3 及之前只缓存 HTML 时的叫法
     pub html_cache_max_bytes: i64,
 }
 
@@ -175,7 +179,17 @@ impl RRStatic {
         Ok(this)
     }
 
-    /// 重新遍历产物目录, 整体替换文件索引并清空 HTML 缓存; 运行期替换产物后调用。
+    /// 设置非 HTML 文件进内存缓存的单文件上限 (字节), 默认 1MB; 超过的文件每次读盘 (流式输出,
+    /// 不占缓存)。传 `0` 只缓存 HTML。HTML 不受此上限约束。
+    ///
+    /// 紧跟构造调用; 所有 `Clone` 共享同一设置, 已进缓存的文件到下次 `reload` 才受新值影响
+    #[must_use]
+    pub fn with_max_cached_file_bytes(self, max: u64) -> Self {
+        self.inner.store.set_max_cached_file_bytes(max);
+        self
+    }
+
+    /// 重新遍历产物目录, 整体替换文件索引并清空内容缓存; 运行期替换产物后调用。
     /// 同步遍历磁盘, 在异步上下文里调用时放进 `spawn_blocking`; 可与请求处理并发, 失败时保留旧快照。
     /// `disable_cache` 模式下是空操作
     pub fn reload(&self) -> Result<(), Error> {
