@@ -4,8 +4,12 @@ use std::net::{IpAddr, SocketAddr};
 use http::{HeaderMap, Request};
 
 /// 按优先级排列的单值客户端 IP 头 (小写头名, 是否附带端口);
-/// `X-Forwarded-For` 与直连地址排在其后, 由 [`client_ip`] 单独处理
-const CLIENT_IP_HEADERS: [(&str, bool); 11] = [
+/// `X-Forwarded-For` 与直连地址排在其后, 由 [`client_ip`] 单独处理。
+///
+/// 只收 CDN 厂商自己的头。`X-Real-IP` 不在其中 (0.2.0 移除): 它不属于任何一家 CDN,
+/// CDN 不会覆盖访客自带的值, 放在清单里等于让访客直接指定结果; 自建 nginx 明确 set 了它的部署用
+/// `TrustedProxies::new("X-Real-IP", …)`
+const CLIENT_IP_HEADERS: [(&str, bool); 10] = [
     ("cf-connecting-ip", false),         // Cloudflare
     ("eo-client-ip", false),             // 腾讯云 EdgeOne
     ("ali-cdn-real-ip", false),          // 阿里云 CDN
@@ -16,7 +20,6 @@ const CLIENT_IP_HEADERS: [(&str, bool); 11] = [
     ("fastly-client-ip", false),         // Fastly
     ("cloudfront-viewer-address", true), // AWS CloudFront, 值为 "IP:port"
     ("x-azure-clientip", false),         // Azure Front Door
-    ("x-real-ip", false),                // Nginx 等通用代理
 ];
 
 /// 取头的首个值; 缺失或为空时返回 `None`。非 UTF-8 字节按有损转换处理, 不丢弃整个头:
@@ -168,7 +171,20 @@ mod tests {
                 "2a02:cf40::1",
             ),
             ("azure", &[("X-Azure-ClientIP", "11.1.1.1")], None, "11.1.1.1"),
-            ("real ip", &[("X-Real-IP", "12.1.1.1")], ip("127.0.0.1"), "12.1.1.1"),
+            // X-Real-IP 不在清单里 (0.2.0 起): 落到 XFF, 再落到直连地址
+            (
+                "real ip ignored",
+                &[("X-Real-IP", "12.1.1.1")],
+                ip("127.0.0.1"),
+                "127.0.0.1",
+            ),
+            (
+                "real ip ignored, xff used",
+                &[("X-Real-IP", "12.1.1.1"), ("X-Forwarded-For", "13.1.1.1")],
+                ip("127.0.0.1"),
+                "13.1.1.1",
+            ),
+            ("real ip ignored, nothing else", &[("X-Real-IP", "12.1.1.1")], None, ""),
             (
                 "xff first",
                 &[("X-Forwarded-For", " 13.1.1.1 , 10.0.0.1")],
@@ -186,7 +202,7 @@ mod tests {
 
     #[test]
     fn empty_header_is_skipped() {
-        let h = headers(&[("CF-Connecting-IP", ""), ("X-Real-IP", "2.2.2.2")]);
+        let h = headers(&[("CF-Connecting-IP", ""), ("EO-Client-IP", "2.2.2.2")]);
         assert_eq!(client_ip(&h, None), "2.2.2.2");
     }
 

@@ -1,6 +1,6 @@
 ---
 title: IP 工具 (iputil)
-description: 客户端真实 IP 提取、可信代理校验、IP 格式与 CIDR 判断
+description: 客户端真实 IP 提取、可信代理校验 (含多家 CDN 并存)、IP 格式与 CIDR 判断
 ---
 
 ## 两种取 IP 方式
@@ -9,6 +9,7 @@ description: 客户端真实 IP 提取、可信代理校验、IP 格式与 CIDR 
 |------|------|------|
 | 日志、展示、地域识别 | `iputil::client_ip(headers, remote)` | 按厂商头优先级取值, 头值不校验, 可被伪造 |
 | 鉴权、限流、封禁 | `TrustedProxies::client_ip(headers, remote)` | 显式声明边缘覆盖的头, 直连来源不可信时忽略一切转发头 |
+| 同上, 几家 CDN 回源到同一个源站 | `TrustedProxies::builder()` 构建, 调用同上 | 先确认请求是哪家送来的 (回源网段 / 回源密钥头), 再只读那一家的头 |
 
 `remote` 为直连地址。Axum 用 `into_make_service_with_connect_info::<SocketAddr>()` 启动后, 开启 `axum` feature 即可用 `*_from_request` 版本从请求扩展自动读取 (也识别 `SocketAddr` / `IpAddr` 扩展)。
 
@@ -35,11 +36,12 @@ async fn handler(req: axum::extract::Request) {
 8. `Fastly-Client-IP` (Fastly)
 9. `CloudFront-Viewer-Address` (AWS CloudFront, 自动去端口, 支持不带方括号的 `IPv6:port`)
 10. `X-Azure-ClientIP` (Azure Front Door)
-11. `X-Real-IP`
-12. `X-Forwarded-For` 最左侧条目
-13. 直连地址
+11. `X-Forwarded-For` 最左侧条目
+12. 直连地址
 
 空值与含非可见 ASCII 字符的头视为缺失, 继续取下一个。
+
+`0.2.0` 起清单里不再有 `X-Real-IP`: 它不属于任何一家 CDN, 没有谁会替你覆盖访客自带的值, 留在清单里等于让访客直接指定结果。自建 nginx 明确写了 `proxy_set_header X-Real-IP $remote_addr;` 的部署改用 `TrustedProxies::new("X-Real-IP", …)`; 只是想在日志里看到它的, 自己读这个头。
 
 ## TrustedProxies
 
@@ -71,6 +73,69 @@ let ip: std::net::IpAddr = tp.client_ip(req.headers(), remote_ip);
 
 构造参数校验: 头名为空或非法、任一网段非法、没有任何网段时返回 `Err`, 不静默跳过。单个 IP 按 `/32`、`/128` 处理。
 
+## 多家 CDN 并存 (`0.2.0`)
+
+同一个源站前面有两家 CDN (例如境外走 Cloudflare、境内走 EdgeOne) 时, 单头配置顾此失彼: 配 `EO-Client-IP`, 经 Cloudflare 来的请求没有这个头, 全部落成反向代理的内网地址共用一份限流额度; 更糟的是经 Cloudflare 自带一个伪造的 `EO-Client-IP` 会被采信。`TrustedProxies::builder()` 先确认"这个请求是哪家送来的", 再只读那一家的头:
+
+```rust
+use rust_web_utils::iputil::{Edge, TrustedProxies};
+
+let tp = TrustedProxies::builder()
+    .internal(["10.0.0.0/8", "172.16.0.0/12"])   // 自己的代理: Traefik / nginx / 网关
+    .edge(Edge::cloudflare())                     // 对端在 Cloudflare 网段 → 只读 CF-Connecting-IP
+    .fallback_header("EO-Client-IP")              // 其余 → 读 EO-Client-IP (可不配)
+    .build()?;
+
+let ip = tp.client_ip(req.headers(), remote_ip);  // 调用方式与 new 构建的完全一样
+```
+
+### 判定
+
+1. 直连来源不在 `internal` 网段: 忽略一切头, 返回直连 IP。
+2. 否则先定**边缘对端** (`tp.edge_peer(headers, remote)`): 沿 `X-Forwarded-For` 从右往左跳过 `internal` 网段条目与非法条目, 取第一个不在 `internal` 内的合法 IP。它是最外层那个自己的代理追加的真实 TCP 对端 —— CDN 的回源节点, 或没经 CDN 的访客本人 —— 访客改不了; 再往左的条目访客可以随便写, 不看。`X-Forwarded-For` 缺失、没有合法条目或全部在 `internal` 内时, 边缘对端就是直连 IP。
+3. 按 `.edge(…)` 的登记顺序找第一家**判据全部满足**的边缘, 读它的头: 合法 IP 就返回; 缺失、非法、出现多次则返回边缘对端。命中后不再看别家的头。
+4. 没有任何边缘命中: 配了 `fallback_header` 就读它, 没配或读不到则返回边缘对端。
+
+细节:
+
+- 自己的代理有几跳都一样 (Traefik → 网关 → 服务, 每一跳往右追加一段, 都被跳过)。前提是**最外层那一跳会把真实 TCP 对端追加到 `X-Forwarded-For` 最右边**: Traefik、Caddy 缺省如此, nginx 要写 `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`。它保留还是丢弃访客自带的左侧条目无所谓。
+- IPv6 照常支持; IPv4 映射地址 (`::ffff:173.245.48.9`) 先归一为 IPv4 再比网段, 头值、`X-Forwarded-For` 条目、直连地址都一样。
+- 头值去首尾空白; 带端口的去端口 (`1.2.3.4:443`、`[2001:db8::1]:443`); 逗号分隔的多值不是合法 IP, 按非法处理。
+- 同名头出现多次: 整个头作废 (`new` 构建的是取第一个)。边缘是把头**覆盖**成唯一的一个值, 出现多次说明链路上有人追加而不是覆盖, 分不清哪个是边缘写的, 取哪个都可能取到访客写的那个。
+
+### 边缘的判据
+
+一家边缘至少要有一种判据, 两种都给时须同时满足; 一种都没有时 `build` 报错 (没有判据的边缘等于无条件信任它的头):
+
+```rust
+// 回源网段: 厂商公开了节点网段时用
+Edge::new("CF-Connecting-IP").cidrs(iputil::CLOUDFLARE_CIDRS)   // = Edge::cloudflare()
+
+// 回源密钥头: 在 CDN 上配"回源时加一个固定请求头", 值只有你和它知道
+Edge::new("EO-Client-IP").secret("X-Origin-Key", [current_secret, next_secret])
+
+// 两者同时满足
+Edge::cloudflare().secret("X-Origin-Key", [secret])
+```
+
+- `CLOUDFLARE_CIDRS` 是库里内置的 Cloudflare 节点网段 (IPv4 15 段 + IPv6 7 段), 取自 [cloudflare.com/ips-v4](https://www.cloudflare.com/ips-v4) 与 [ips-v6](https://www.cloudflare.com/ips-v6), 2026-12-18 核对。**不会在运行时联网更新**: Cloudflare 增删网段时 (多年才有一次, 会提前公告) 升级本库, 或在应用里留一个覆盖项把自己的清单传给 `Edge::new("CF-Connecting-IP").cidrs(…)`。清单滞后的后果是从新网段回源的请求不再被认作 Cloudflare, 客户端 IP 落成节点地址 (这些访客共用限流额度) —— 偏保守, 不会被人利用。
+- 回源密钥: 值至少 16 字节 (`SECRET_MIN_LEN`), 比较耗时与内容无关 (长度不同会立即判不等, 所以长度不保密); 请求里密钥头出现多次时不匹配; `Debug` 输出与构造错误都不含密钥内容。**轮换**: `values` 里同时放新旧两个值发版 → 去 CDN 上换成新值 → 下次发版去掉旧值。几家边缘可以共用同一个密钥头名。
+- `tp.edge_headers()` 给出本配置会读的全部头 (各家的客户端 IP 头、回落头、密钥头)。自己写反向代理时, 转给下一跳之前把它们全部去掉, 只留自己判定的结果 —— 密钥头尤其不该往内网深处传。
+
+### 残余风险
+
+- **回落头没有判据**: 只要直连来源是自己的代理、请求又不是从有判据的边缘来的, 它的值就被采信 (与 `TrustedProxies::new` 对那个头的信任程度相同)。于是知道源站地址的人**绕过 CDN 直连源站**并自带这个头, 值会被采信; 那家 CDN 如果只在"没有时才写"这个头, 访客自带的值也会原样到达 (用之前在那家 CDN 上实测)。堵法: 源站防火墙只放行 CDN 的回源网段, 或给那家 CDN 配回源密钥头并改成有判据的边缘 (不再设回落头)。
+- **网段判据只说明"对端是那家厂商的地址"**, 不说明"是你在那家的站点转过来的": 出口落在同一网段的别人直连源站时可以自带那家的头 (Cloudflare WARP 的出口地址就在 `CLOUDFLARE_CIDRS` 里)。要连这一点也堵上, 给该边缘再加 `secret`。
+
+构造校验: `internal` 至少一个网段; 边缘头与回落头不能是 `X-Forwarded-For` (边缘对端就是从它推出来的), 不能重名; 密钥头不能与任何客户端 IP 头同名; 任一头名、网段、密钥非法即返回 `Err`。`Error` 自 `0.2.0` 起标了 `#[non_exhaustive]`。
+
+## 从 0.1 升级到 0.2
+
+- `iputil::client_ip` (不设防的那个) 不再读 `X-Real-IP`, 见上。靠它取 nginx 传来的 IP 的项目会开始拿到 `X-Forwarded-For` 最左侧条目或直连地址。
+- `iputil::Error` 标了 `#[non_exhaustive]` 并新增四个变体, 穷举 `match` 它的代码要加 `_` 分支。
+- `iputil` feature 多一个依赖 `subtle` (回源密钥的常数时间比较)。
+- `TrustedProxies::new` 与它构建出来的 `client_ip` 行为不变。
+
 ## IP 判断
 
 | 函数 | 说明 |
@@ -79,4 +144,4 @@ let ip: std::net::IpAddr = tp.client_ip(req.headers(), remote_ip);
 | `is_private_ip(s)` | `10/8`、`172.16/12`、`192.168/16`、`127/8` (含映射形式); IPv6 一律 `false` |
 | `is_ipv4(s)` / `is_ipv6(s)` | 去空白后判断; IPv4 映射地址算 IPv4 |
 | `is_ip_in_cidrs(ip, &cidrs)` | 一次性判断, 每次解析网段; 非法网段跳过; 高频场景用 `TrustedProxies` |
-| `TrustedProxies::contains(s)` / `contains_ip(ip)` | 预编译网段匹配 |
+| `TrustedProxies::contains(s)` / `contains_ip(ip)` | 预编译网段匹配 (`new` 的可信网段 / `builder` 的 `internal` 网段) |

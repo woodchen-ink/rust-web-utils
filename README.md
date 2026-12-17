@@ -12,7 +12,7 @@ CZL Rust Web 服务公共工具库, 与 Go 版 [go-web-utils](https://github.com
 
 | 模块 | 功能 |
 |------|------|
-| `iputil` | 客户端真实 IP (主流 CDN / 代理头)、可信代理 `TrustedProxies`、IP 校验与 CIDR 匹配 |
+| `iputil` | 客户端真实 IP (主流 CDN 头)、可信代理 `TrustedProxies` (单头, 或多家 CDN 并存时按回源网段 / 回源密钥头判定)、IP 校验与 CIDR 匹配 |
 | `uautil` | 机器人 / 浏览器识别、自定义特征、tower 拦截中间件 |
 | `resputil` | 统一 JSON 响应 `{ code, data, msg }`, 空数据永不返回 `null` |
 | `timex` | 业务时区显式初始化、自然日 / 周 / 月边界、RFC3339 |
@@ -29,13 +29,13 @@ CZL Rust Web 服务公共工具库, 与 Go 版 [go-web-utils](https://github.com
 
 ```toml
 [dependencies]
-rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
+rust-web-utils = { version = "0.2", features = ["axum", "tower"] }
 ```
 
 只用部分模块:
 
 ```toml
-rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
+rust-web-utils = { version = "0.2", default-features = false, features = ["iputil", "resputil", "axum"] }
 ```
 
 最低 Rust 版本 1.89。

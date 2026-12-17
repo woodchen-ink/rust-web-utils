@@ -11,7 +11,7 @@ rust-web-utils 是 CZL Rust 后端 (Axum + Tower) 的公共工具库, 对应 Go 
 
 ```toml
 [dependencies]
-rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
+rust-web-utils = { version = "0.2", features = ["axum", "tower"] }
 ```
 
 或 `cargo add rust-web-utils -F axum,tower`。需要锁定到未发版的提交时可改用 git 依赖: `{ git = "https://github.com/woodchen-ink/rust-web-utils", tag = "vX.Y.Z" }`。
@@ -21,12 +21,12 @@ rust-web-utils = { version = "0.1", features = ["axum", "tower"] }
 默认开启全部十个模块, 不含框架集成。只用部分模块时关掉默认 feature 按需开启:
 
 ```toml
-rust-web-utils = { version = "0.1", default-features = false, features = ["iputil", "resputil", "axum"] }
+rust-web-utils = { version = "0.2", default-features = false, features = ["iputil", "resputil", "axum"] }
 ```
 
 | feature | 内容 | 额外依赖 |
 |---------|------|----------|
-| `iputil` | 客户端 IP、可信代理、IP / CIDR 判断 | 无 |
+| `iputil` | 客户端 IP、可信代理 (含多家 CDN 并存)、IP / CIDR 判断 | subtle |
 | `uautil` | 机器人 / 浏览器识别、自定义特征 | 无 |
 | `resputil` | 统一 JSON 响应 | serde, serde_json |
 | `timex` | 业务时区与时间边界 | chrono, chrono-tz |
@@ -73,6 +73,8 @@ async fn main() {
 |----|-------|---------|
 | 函数命名 | `GetClientIP` / `IsBot` | `client_ip` / `is_bot` (Rust 不加 `get_` 前缀) |
 | `TrustedProxies.ClientIP` 返回值 | `string` | `IpAddr`, IPv4 映射地址 (`::ffff:a.b.c.d`) 规范化为 IPv4, 可直接作限流键 |
+| `GetClientIP` 的头清单 | 含 `X-Real-IP` | `0.2.0` 起不含 `X-Real-IP` (不属于任何 CDN, 访客自带的值没人覆盖); 自建 nginx 用 `TrustedProxies::new("X-Real-IP", …)` |
+| 多家 CDN 回源同一源站 | 无 (`NewTrustedProxies` 只认一个头) | `TrustedProxies::builder()`: 按回源网段 / 回源密钥头确认来源后只读那一家的头 |
 | resputil 空数据 | 反射识别 nil slice 输出 `[]` | Rust 无 nil slice: 序列化为 `null` 的值归一为 `{}`, 列表用 `Vec` 自然输出 `[]` |
 | `AddCustomBotPattern` 返回值 | 移除函数 | `PatternRemover`, 调 `.remove()` 移除 |
 | cronutil `Debounced` 回调 | 同步函数 | async 函数, 运行在 Tokio 任务里; `close()` 为 async 并等待在途批次完成 |

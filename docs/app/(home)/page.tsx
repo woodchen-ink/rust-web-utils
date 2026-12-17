@@ -15,7 +15,7 @@ const modules = [
 ];
 
 const install = `[dependencies]
-rust-web-utils = { version = "0.1", features = ["axum", "tower"] }`;
+rust-web-utils = { version = "0.2", features = ["axum", "tower"] }`;
 
 export default function HomePage() {
   return (
